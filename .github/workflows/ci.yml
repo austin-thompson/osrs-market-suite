@@ -43,10 +43,10 @@ jobs:
         run: uv sync --all-groups
 
       - name: Ruff format check
-        run: uv run ruff format --check .
+        run: uv run ruff format --check --extend-exclude market .
 
       - name: Ruff lint
-        run: uv run ruff check .
+        run: uv run ruff check --extend-exclude market .
 
       - name: Type check
         run: uv run mypy src tests
@@ -59,3 +59,21 @@ jobs:
 
       - name: Build Docker image
         run: docker build .
+
+  market:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: market
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pip check
+      - run: python -m ruff format --check .
+      - run: python -m ruff check .
+      - run: python -m unittest -v

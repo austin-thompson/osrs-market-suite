@@ -1,6 +1,6 @@
 # Context Documents
 
-This directory is the architectural source of truth for osrs-price-forecaster.
+Start with [ADR 0005](adr/0005-local-market.md) and the [roadmap](ROADMAP.md). Use [Market conventions](MARKET.md) and [startup](../README.md#run-market) for implementation. The reading order, status and normative backend specifications below apply to the legacy forecaster.
 
 ## Why this directory exists
 

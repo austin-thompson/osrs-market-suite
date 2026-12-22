@@ -1,5 +1,7 @@
 # Architecture
 
+[ADR 0005](adr/0005-local-market.md) defines the new Market application. The architecture below describes the existing forecaster only.
+
 ## Why modular monolith
 
 A modular monolith is appropriate because:
