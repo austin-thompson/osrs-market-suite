@@ -1,6 +1,38 @@
 # Roadmap
 
-## Latest completed cycle
+## Market product
+
+This is the active product and suite plan. The numbered forecaster phases below are historical.
+
+Phase 0 delivered the [forecaster assessment](MARKET.md) and [offline preview](../prototype/index.html). [ADR 0005](adr/0005-local-market.md) supersedes the PostgreSQL reuse plan. The earlier assessment and the new implementation foundation are separate deliverables.
+
+**Now (implementation Phase 0)**. [Start Market](../README.md#run-market) without the legacy stack, check the landing page and health response offline, reject invalid ports and pass the isolated test and lint job.
+
+**Next**. Start M1 after local verification. M2 and M3 follow in order.
+
+| Milestone | Scope | Done when |
+| --- | --- | --- |
+| M1 · Offline workflow | Local browser UI, fixture catalogue, high and low quotes, SQLite pins | One command after setup. Search by ID or name, pin and unpin across restarts, distinguish a missing side from an old trade and handle no results |
+| M2 · Live prices | Wiki mapping and latest prices, background refresh while open | Verify provider usage guidance and attribution before live access. Show separate trade ages and last successful sync. Test cold start offline, cached startup, failed refresh and recovery without losing pins |
+| M3 · Complete MVP | Historical price and volume charts, sortable market table | Repeated buckets do not inflate volume, overlapping ranges agree, missing values sort last and selecting a row opens the right history |
+
+**Later**. After a week of routine use, review whether Market replaces everyday price checks. Prioritize the biggest remaining friction. Candidate additions include verified margins, buy limits, official news links, alerts and event markers.
+
+## Suite roadmap
+
+Only Market is scheduled. Pick the next tool by the first recurring need. These are alternatives, not sequential phases.
+
+| Candidate | Start when | Smallest useful connection |
+| --- | --- | --- |
+| Intelligence | Following proposals through release becomes repetitive | Link a dated Jagex event to an item chart. Defer community ingestion until access is approved |
+| Portfolio | Personal cost basis and realized returns matter | Value manually entered holdings from Market quotes. Keep holdings private |
+| Research | A specific hypothesis and baseline can be tested | Replay a dated snapshot using only data available at the time |
+
+**Considerations**. Keep item IDs, units and UTC timestamps consistent now. Introduce shared code or an exchange format only when a second tool consumes it. Scaling guidance lives in [ADR 0005](adr/0005-local-market.md).
+
+## Forecaster history and original phase definitions
+
+All phases below refer to the original backend roadmap.
 
 Cycle 3 completed on `feat/cycle3_analyst-workflow` on 2026-08-16. It delivered saved analysis preferences, deeper explanation and cohort evidence, and configurable, classified operational freshness warnings. See [cycles/cycle3.md](cycles/cycle3.md) for scope and verification links.
 
@@ -267,6 +299,6 @@ Cycle 3 sharpened the analyst workflow without expanding into a broad applicatio
 
 The cycle remained scoped to transparent forecasting, analyst usability, and repeatable local workflows. UI polish, autonomous decision-making, and multi-user collaboration remain deferred.
 
-## Scope guardrail for future phase planning
+## Historical forecaster scope guardrail
 
 Additional phase design should remain tightly scoped to the core user value of transparent, local-first forecasting and analysis. If a proposal would expand the product into UI polish, autonomous trading, multi-user collaboration, or broad operational platform work before the core value is fully validated, the roadmap should call that out explicitly and keep the proposal deferred.

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Market · OSRS Market Suite</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:1260px;padding:3vw;background:#0d131b;color:#eef3fb;font:15px system-ui;font-variant-numeric:tabular-nums}
+header,nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #293341;padding-bottom:22px}
+b{font-size:19px}small,label,aside,footer{color:#a3b1c6;font-size:13px}
+em{margin-left:auto;color:#ffd386;background:#392e20;padding:6px 10px;border-radius:6px;font:13px system-ui}
+h1{font-size:clamp(26px,4vw,40px);letter-spacing:-1px;margin-bottom:18px}
+button,input{border:1px solid #394555;border-radius:8px;background:#192331;color:inherit;padding:10px 14px;font:inherit}
+button{cursor:pointer}
+button:hover,tr:hover{background:#253449}
+[aria-pressed=true]{background:#174540;color:#8ef7db;border-color:#33776b}
+input{flex:1;min-width:140px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:20px 0}
+section,aside{background:#131d29;border:1px solid #2b3645;border-radius:15px;padding:20px;min-width:0}
+section:first-child{overflow:auto;padding:8px}
+table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}
+td,th{padding:13px 8px;border-bottom:1px solid #283341}
+th{color:#9dacc1;font-size:12px;font-weight:500}
+td:nth-child(2),th:nth-child(2){text-align:left}
+td button,th button{border:none;background:none;padding:4px}
+td:first-child button{color:#ffc968;font-size:21px}
+.active{background:#203344;box-shadow:inset 3px 0 #54dfc0}
+.up,strong{color:#66e4c0}.down{color:#ff908e}
+h2{margin:0 auto 0 0;font-size:21px}
+article{margin:20px 0;font-size:28px;font-weight:600}
+svg{width:100%;display:block}
+aside{line-height:1.7}footer{margin-top:16px}
+@media(max-width:930px){main{grid-template-columns:1fr}section:first-child{max-height:315px}}
+@media(max-width:540px){td,th{padding:9px 3px;font-size:13px}section{padding:12px}button{padding:7px}}
+</style>
+<header><b><strong>◈</strong> OSRS Market</b><small>Grand Exchange</small><em>Offline preview · simulated data</em></header>
+<h1>Market overview</h1>
+<nav><button id="all">All items</button><button id="saved">Watchlist</button>
+<input type="search" id="query" placeholder="Search by item name or ID" aria-label="Search items"></nav>
+<main>
+<section><table><thead><tr><th>Pin</th><th>Item</th><th>High · GP</th><th><button id="sort">24h ↕</button></th></tr></thead>
+<tbody id="list"></tbody></table><p id="empty" role="status"></p></section>
+<section id="detail">
+<div class="row"><h2 id="title"></h2><button id="day">1D</button><button id="week">7D</button></div>
+<article id="price"></article>
+<small>High price · GP</small>
+<svg id="plot" viewBox="0 0 480 228" role="img" aria-label="Simulated high price and volume"></svg>
+<div class="row"><small id="start"></small><small style="margin-left:auto">Now</small></div>
+<p id="metrics"></p><small id="status"></small>
+</section></main>
+<aside><strong>Official updates</strong> &nbsp; <a style="color:inherit" href="https://oldschool.runescape.com/">Open Jagex news ↗</a> · Feed disconnected. No event data loaded.</aside>
+<footer id="note">Stars save to this browser only. All prices and volumes are illustrative.</footer>
+<script>
+const $ = id => document.getElementById(id)
+const items = [
+  [4151,'Abyssal whip',1538400,1495200,3.4,28620],
+  [11840,'Dragon boots',162300,157430,-1.2,13490],
+  [560,'Death rune',179,174,2.1,13250900],
+  [385,'Shark',904,887,-2.7,834200],
+  [11802,'Armadyl godsword',11230800,11090000,1.8,1930],
+  [1515,'Yew logs',264,258,0.7,3115000],
+  [554,'Fire rune',5,4,0,18223000],
+  [12926,'Toxic blowpipe',null,null,null,null]
+].map(([id,name,high,low,change,volume])=>({id,name,high,low,change,volume}))
+const key='osrs.preview.pins.v1'
+let pins=new Set(), saved=false, selected=4151, days=1, order=0
+function warn(){ $('note').textContent='Browser storage unavailable. Pins last for this page only.' }
+try { pins=new Set(JSON.parse(localStorage.getItem(key)||'[]')) } catch { warn() }
+const gp=n=>n==null?'—':n.toLocaleString('en-US')
+const pct=n=>n==null?'—':(n>0?'+':'')+n.toFixed(1)+'%'
+function render(){
+  const q=$('query').value.trim().toLowerCase()
+  const rows=items.filter(i=>(!saved||pins.has(i.id)) &&
+    (i.name.toLowerCase().includes(q)||String(i.id)===q))
+  if(order) rows.sort((a,b)=>a.change==null?1:b.change==null?-1:order*(a.change-b.change))
+  const item=rows.find(i=>i.id===selected)||rows[0]
+  selected=item?.id
+  for(const [id,on] of Object.entries({all:!saved,saved,day:days===1,week:days===7}))
+    $(id).setAttribute('aria-pressed',on)
+  $('saved').textContent='Watchlist · '+pins.size
+  $('sort').textContent='24h '+(order===0?'↕':order>0?'↑':'↓')
+  $('list').innerHTML=rows.map(i=>`<tr class="${i===item?'active':''}">
+    <td><button data-pin="${i.id}" aria-label="Toggle ${i.name}" aria-pressed="${pins.has(i.id)}">${pins.has(i.id)?'★':'☆'}</button></td>
+    <td><button data-id="${i.id}">${i.name}</button></td><td>${gp(i.high)}</td>
+    <td class="${i.change>0?'up':i.change<0?'down':''}">${pct(i.change)}</td></tr>`).join('')
+  $('empty').textContent=item?'':saved&&!pins.size?'Star an item in All items to follow it.':'No matches. Try another name or ID.'
+  $('detail').hidden=!item
+  if(!item)return
+  $('title').textContent=item.name
+  $('price').textContent=gp(item.high)+' GP'
+  $('metrics').textContent='Low '+gp(item.low)+' GP   ·   24h volume '+gp(item.volume)
+  $('status').textContent=item.high==null?'Quote unavailable · no history':'Sample quote · high 2 min ago · low 6 min ago'
+  $('start').textContent=item.high==null?'':days===1?'24 hours ago':'7 days ago'
+  $('plot').innerHTML=item.high==null?'':chart(item)
+}
+function chart(i){
+  const count=days*24
+  const values=Array.from({length:count+1},(_,k)=>{
+    const t=k-count
+    return Math.round(i.high*(1+Math.sin(t*.43)*.009+Math.sin(t*2.1)*.005)/
+      (1+i.change/100)**(-t/24))
+  })
+  values[count-24]=Math.round(i.high/(1+i.change/100))
+  const min=Math.min(...values), max=Math.max(...values)
+  const points=values.map((v,k)=>380*k/count+','+(78-(v-(max+min)/2)*124/(max-min||1)))
+  const grid=[...new Set([max,Math.round((max+min)/2),min])].map(v=>{
+    const y=78-(v-(max+min)/2)*124/(max-min||1)
+    return `<path d="M0 ${y}h380" stroke="#334254"/><text x="388" y="${y+4}">${gp(v)}</text>`
+  })
+  const bars=values.slice(1).map((v,k)=>{
+    const h=9+35*Math.abs(Math.sin(i.id+k*7.3))
+    return `<rect x="${380*k/count}" y="${222-h}" width="${300/count}" height="${h}" fill="#527b9c"/>`
+  })
+  return `<g fill="#aabbd0" font-size="13">${grid.join('')}<text y="168">Relative volume</text></g>
+    <polyline points="${points.join(' ')}" fill="none" stroke="#66e4c0" stroke-width="2"/>${bars.join('')}`
+}
+$('list').onclick=e=>{
+  const {pin,id}=e.target.dataset
+  if(pin){
+    if(pins.has(+pin))pins.delete(+pin)
+    else pins.add(+pin)
+    try { localStorage.setItem(key,JSON.stringify([...pins])) } catch { warn() }
+  }else if(id)selected=+id
+  else return
+  render()
+}
+$('query').oninput=render
+$('sort').onclick=()=>{order=order===-1?1:-1;render()}
+for(const id of ['all','saved'])$(id).onclick=()=>{saved=id==='saved';$('query').value='';render()}
+for(const id of ['day','week'])$(id).onclick=()=>{days=id==='day'?1:7;render()}
+render()
+</script>
+</html>

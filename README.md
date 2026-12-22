@@ -1,8 +1,37 @@
-# osrs-price-forecaster
+# OSRS Market Suite
 
-Local-first Old School RuneScape Grand Exchange price tracking and forecasting foundation.
+Local tools for the Old School RuneScape economy. Market is the first product. Intelligence, Portfolio and Research are future candidates.
 
-Current phase: Phase 5-8 MVP slices in place (ranking, analysis summaries, operational visibility, and watchlists).
+**Try the [offline Market preview](prototype/index.html)** by opening the local file in a browser. It uses simulated prices and browser-only pins. No setup is required.
+
+## Run Market
+
+The [roadmap](context/ROADMAP.md) defines the active scope. Phase 0 serves a local status page.
+Use CPython 3.14 with pip. From the repository root in PowerShell, set up once with network access.
+
+```powershell
+cd market
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+```
+
+Start offline from `market/` with **`.venv\Scripts\python -m app`**.
+Open [Market](http://127.0.0.1:8765/). Use `--port 8766` if busy. Stop with Ctrl+C.
+On POSIX replace `.venv\Scripts\python` with `.venv/bin/python`.
+For runtime only use `requirements.txt`. See [design and storage](context/MARKET.md).
+
+Run the same checks as the Market CI job from that directory.
+
+```powershell
+.venv\Scripts\python -m pip check
+.venv\Scripts\python -m ruff format --check .
+.venv\Scripts\python -m ruff check .
+.venv\Scripts\python -m unittest -v
+```
+
+## Legacy forecaster reference
+
+Everything below applies only to the retained forecaster. Its root environment, containers and migrations are independent of Market.
 
 ## Architecture overview
 
