@@ -6,9 +6,9 @@ This is the active product and suite plan. The numbered forecaster phases below 
 
 Phase 0 delivered the [forecaster assessment](MARKET.md) and [offline preview](../prototype/index.html). [ADR 0005](adr/0005-local-market.md) supersedes the PostgreSQL reuse plan. The earlier assessment and the new implementation foundation are separate deliverables.
 
-**Now (implementation Phase 0)**. [Start Market](../README.md#run-market) without the legacy stack, check the landing page and health response offline, reject invalid ports and pass the isolated test and lint job.
+**Now (M1)**. [Run Market](../README.md#run-market) and try the offline search and watchlist workflow.
 
-**Next**. Start M1 after local verification. M2 and M3 follow in order.
+**Next**. M2 adds live prices. M3 adds history and sorting.
 
 | Milestone | Scope | Done when |
 | --- | --- | --- |
