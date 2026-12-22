@@ -1,15 +1,62 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OSRS Market</title>
 <style>
-  body { background: #101923; color: #edf5ff; font: 1rem/1.6 system-ui; margin: 12vh 8vw }
-  h1 { margin: 0; letter-spacing: -.04em }
-  strong { color: #66e4c0 }
+*{box-sizing:border-box}
+body{margin:0;background:#10171b;color:#eff3ef;font:16px/1.55 system-ui}
+main{max-width:1100px;margin:auto;padding:5vh 4%}
+header,nav,.row,.line{display:flex;align-items:center;gap:12px}
+header,.line{justify-content:space-between}
+h1,h2,p{margin:0}h1{letter-spacing:-1px}
+small,footer,#count{color:#a6b8bf;font-size:14px}
+strong,.star[aria-pressed=true]{color:#ffcf78}
+nav{margin:28px 0 14px;flex-wrap:wrap}
+button,input{background:#1c282f;color:inherit;border:1px solid #37474f;border-radius:8px;font:inherit;padding:10px 14px}
+input{flex:1;min-width:200px}
+button{cursor:pointer}
+button:hover,button[aria-pressed=true]{background:#304449}
+:focus-visible{outline:3px solid #ffcf78}
+section{display:grid;grid-template-columns:3fr 2fr;gap:22px;align-items:start}
+article,aside{background:#182329;border:1px solid #314148;border-radius:12px}
+article{overflow:clip}
+.row{padding:6px 14px;border-bottom:1px solid #314148}
+.row:last-child{border:none}
+.row.selected{box-shadow:inset 3px 0 #ffcf78;background:#243339}
+.row button{background:none;border:none;padding:6px}
+.pick{text-align:left;flex:1}
+small{display:block}
+.star{font-size:23px;color:#a6b8bf}
+aside,#empty{padding:22px}
+.line{margin:20px 0 4px;border-top:1px solid #37474f;padding-top:16px}
+b{font-variant-numeric:tabular-nums}
+.line b{font-size:21px}
+.Recent{color:#89dbc1}.Stale,#error{color:#ffbf80}
+footer{margin-top:22px}
+#count{margin:0 0 10px}
+@media(max-width:740px){section{grid-template-columns:1fr}aside{grid-row:1}input{flex-basis:100%}header{flex-wrap:wrap}.row{gap:5px;padding:6px}}
 </style>
 <main>
-  <h1>OSRS Market</h1>
-  <p><strong>Local server running</strong> &middot; No market data connected.</p>
+<header><h1>OSRS Market</h1><strong>Offline · Simulated prices</strong></header>
+<nav>
+<input id="search" type="search" placeholder="Search by name or item ID" aria-label="Search by name or item ID">
+<button id="all" aria-pressed="true">All items</button>
+<button id="watch" aria-pressed="false">Watchlist</button>
+</nav>
+<p id="error" role="alert"></p>
+<p id="count" role="status">Loading catalogue…</p>
+<section>
+<article>
+<div id="rows"></div>
+<p id="empty" hidden></p>
+</article>
+<aside id="detail" hidden aria-live="polite">
+<small id="number"></small><h2 id="name"></h2>
+<div id="quotes"></div>
+</aside>
+</section>
+<footer id="clock"></footer>
 </main>
+<script src="/market.js"></script>
 </html>
