@@ -2,14 +2,18 @@
 
 ## Problem statement
 
-Old School RuneScape market participants need transparent, local-first tooling to inspect recent Grand Exchange price behavior, generate forecasts, and evaluate whether forecast quality is improving over time.
+Players need a quick local check of Grand Exchange prices, trade ages, volume and recent changes. Market should support finding an item, inspecting its history and following it without running a forecast. See [suite ownership](MARKET.md#product-ownership).
 
-## Target user
+## Existing analyst workflow
+
+The following audience and forecasting use cases apply to the retained backend and future Research tool.
+
+### Target user
 
 - Individual players, makers, and analysts who want reproducible local analysis.
 - Developers who want a clean forecasting architecture without cloud lock-in.
 
-## Core use cases
+### Core use cases
 
 - Track selected item prices over time with data provenance.
 - Generate forecasts for configured horizons.
