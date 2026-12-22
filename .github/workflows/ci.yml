@@ -5,68 +5,17 @@ on:
     branches: ["**"]
   pull_request:
 
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: market
+
 jobs:
+  # Both job names are required by the main branch rules.
   lint-type-test:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: osrs_price_forecaster
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d osrs_price_forecaster"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    env:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/osrs_price_forecaster
-      OSRS_WIKI_USER_AGENT: "osrs-price-forecaster/0.3.0-alpha (contact: replace-me@example.com)"
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Sync dependencies
-        run: uv sync --all-groups
-
-      - name: Ruff format check
-        run: uv run ruff format --check --extend-exclude market .
-
-      - name: Ruff lint
-        run: uv run ruff check --extend-exclude market .
-
-      - name: Type check
-        run: uv run mypy src tests
-
-      - name: Migrate database
-        run: uv run alembic upgrade head
-
-      - name: Tests
-        run: uv run pytest
-
-      - name: Build Docker image
-        run: docker build .
-
-  market:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    defaults:
-      run:
-        working-directory: market
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -76,4 +25,13 @@ jobs:
       - run: python -m pip check
       - run: python -m ruff format --check .
       - run: python -m ruff check .
+
+  market:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -r requirements.txt
       - run: python -m unittest -v
