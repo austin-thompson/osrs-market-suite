@@ -34,3 +34,7 @@ Run the same checks as the Market CI job from that directory.
 .venv\Scripts\python -m ruff check .
 .venv\Scripts\python -m unittest -v
 ```
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
