@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import wiki
-from catalogue import ITEMS, catalogue, pins
+from catalogue import ITEMS, catalogue, pins, simulated_history
 
 DATABASE = Path.home() / ".osrs-market" / "market.sqlite3"
 OFFLINE = False
@@ -68,6 +68,37 @@ def refresh_now():
         raise HTTPException(409, "Refresh is disabled in offline simulated mode")
     result = _refresh_once()
     return result
+
+
+@app.get("/items/{item_id}/history")
+def item_history(
+    item_id: int,
+    interval: str = "1h",
+    start: int | None = None,
+    end: int | None = None,
+    refresh: bool = False,
+):
+    if interval not in wiki.VALID_INTERVALS:
+        raise HTTPException(400, f"Invalid interval; choose from {', '.join(wiki.VALID_INTERVALS)}")
+    if start is not None and end is not None and start > end:
+        raise HTTPException(400, "start must be <= end")
+    valid = item_id in ITEMS if OFFLINE else item_id in wiki.known_item_ids(DATABASE)
+    if not valid:
+        raise HTTPException(404, "Unknown item")
+    if OFFLINE:
+        return simulated_history(item_id, interval, start=start, end=end)
+    try:
+        return wiki.fetch_history(
+            DATABASE,
+            item_id,
+            interval,
+            start=start,
+            end=end,
+            base_url=WIKI_BASE_URL,
+            force=refresh,
+        )
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "History storage unavailable") from exc
 
 
 def watchlist(item_id=None, pinned=False):

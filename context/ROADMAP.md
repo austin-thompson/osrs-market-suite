@@ -2,9 +2,9 @@
 
 ## Market product
 
-**M2 complete.** [Run Market](../README.md#run-market) for live OSRS Wiki prices or pass `--offline` for simulated data.
+**M3 complete (MVP).** [Run Market](../README.md#run-market) for live OSRS Wiki prices, sortable tables, pagination, and historical price/volume charts.
 
-**Next up is M3.** Historical price and volume charts and a sortable market table.
+**Next up is a planning checkpoint.** Use Market for a week of everyday price checks before prioritizing post-MVP additions or another suite tool.
 The original simulated chart and sorting demo is available with `git show 00a1805:prototype/index.html`.
 
 | Milestone | Scope | Done when |

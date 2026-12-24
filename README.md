@@ -16,7 +16,9 @@ python -m venv .venv
 Start live against the OSRS Wiki Real-time Prices API from `market/` with **`.venv\Scripts\python -m app`**.
 Market launches immediately from the local cache in `~/.osrs-market/market.sqlite3` (if present),
 refreshes `/mapping` (cached 24 hours) and `/latest` (every 60 seconds) in the background while open,
-and sends a descriptive `User-Agent` header.
+and sends a descriptive `User-Agent` header. Select any row to load cached historical average prices
+and volume (`5m`, `1h`, `6h`, `24h`), sort columns with missing values last, and page results
+(`10`, `25`, `50`, `100`, `250` per page; default `10`).
 
 Start offline with eight simulated items using **`.venv\Scripts\python -m app --offline`**.
 Open [Market](http://127.0.0.1:8765/). Use `--port 8766` if busy. Stop with Ctrl+C.

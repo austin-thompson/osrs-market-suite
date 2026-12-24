@@ -176,3 +176,95 @@ class RefreshLifecycleTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as raised:
                 app.refresh_now()
             self.assertEqual(raised.exception.status_code, 409)
+
+
+class HistoryTests(unittest.TestCase):
+    def test_parse_timeseries_deduplicates_and_preserves_zero_and_none(self):
+        payload = {
+            "data": [
+                {
+                    "timestamp": 1800003600,
+                    "avgHighPrice": 160000,
+                    "avgLowPrice": 155000,
+                    "highPriceVolume": 10,
+                    "lowPriceVolume": 5,
+                },
+                {
+                    "timestamp": 1800003600,
+                    "avgHighPrice": 162000,
+                    "avgLowPrice": 156000,
+                    "highPriceVolume": 12,
+                    "lowPriceVolume": 0,
+                },
+                {
+                    "timestamp": 1800000000,
+                    "avgHighPrice": None,
+                    "avgLowPrice": 150000,
+                    "highPriceVolume": None,
+                    "lowPriceVolume": 3,
+                },
+                {"timestamp": "bad", "avgHighPrice": 1},
+                {"timestamp": True, "avgHighPrice": 1},
+            ]
+        }
+        parsed = wiki.parse_timeseries(payload)
+        self.assertEqual(
+            parsed,
+            [
+                (1800000000, None, 150000, None, 3),
+                (1800003600, 162000, 156000, 12, 0),
+            ],
+        )
+
+    def test_parse_timeseries_rejects_wrong_shape(self):
+        with self.assertRaises(ValueError):
+            wiki.parse_timeseries([])
+        with self.assertRaises(ValueError):
+            wiki.parse_timeseries({"data": {}})
+
+    def test_repeated_buckets_do_not_inflate_volume_and_ranges_agree(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            batch_one = [
+                (1000, 100, 95, 10, 4),
+                (4600, 105, 98, 20, 6),
+                (8200, 110, 100, 30, 0),
+            ]
+            # Overlapping batch re-sends 4600 and 8200 with updated final value
+            batch_two = [
+                (4600, 106, 99, 25, 8),
+                (8200, 110, 100, 30, 0),
+                (11800, 112, 104, 15, 5),
+            ]
+            wiki.save_history(db_path, 4151, "1h", batch_one, collected_at=12000)
+            wiki.save_history(db_path, 4151, "1h", batch_two, collected_at=12100)
+
+            full = wiki.load_history(db_path, 4151, "1h")
+            self.assertEqual(len(full["buckets"]), 4)
+            # Volume is 10 + 25 + 30 + 15 = 80 (not inflated by repeating 4600 or 8200)
+            self.assertEqual(full["total_high_volume"], 80)
+            self.assertEqual(full["total_low_volume"], 17)
+
+            range_a = wiki.load_history(db_path, 4151, "1h", start=1000, end=8200)
+            range_b = wiki.load_history(db_path, 4151, "1h", start=4600, end=11800)
+            overlap_a = {b["timestamp"]: b for b in range_a["buckets"] if b["timestamp"] >= 4600}
+            overlap_b = {b["timestamp"]: b for b in range_b["buckets"] if b["timestamp"] <= 8200}
+            self.assertEqual(overlap_a, overlap_b)
+
+    def test_failed_history_fetch_preserves_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            wiki.save_history(
+                db_path, 11840, "1h", [(1000, 160000, 155000, 5, 2)], collected_at=1000
+            )
+
+            def fail_opener(_req, timeout=15):
+                raise TimeoutError("offline")
+
+            res = wiki.fetch_history(
+                db_path, 11840, "1h", force=True, now_fn=lambda: 2000, opener=fail_opener
+            )
+            self.assertIn("Timed out", res["error"])
+            self.assertEqual(len(res["buckets"]), 1)
+            self.assertEqual(res["total_high_volume"], 5)
+            self.assertEqual(res["collected"], 1000)
