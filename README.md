@@ -4,7 +4,7 @@ Local tools for the Old School RuneScape economy. Market is the first product. I
 
 ## Run Market
 
-The [roadmap](context/ROADMAP.md) defines the active scope. Market runs offline with eight simulated items.
+The [roadmap](context/ROADMAP.md) defines the active scope.
 Use CPython 3.14 with pip. From the repository root in PowerShell, set up once with network access.
 
 ```powershell
@@ -13,16 +13,24 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-dev.txt
 ```
 
-Start offline from `market/` with **`.venv\Scripts\python -m app`**.
+Start live against the OSRS Wiki Real-time Prices API from `market/` with **`.venv\Scripts\python -m app`**.
+Market launches immediately from the local cache in `~/.osrs-market/market.sqlite3` (if present),
+refreshes `/mapping` (cached 24 hours) and `/latest` (every 60 seconds) in the background while open,
+and sends a descriptive `User-Agent` header.
+
+Start offline with eight simulated items using **`.venv\Scripts\python -m app --offline`**.
 Open [Market](http://127.0.0.1:8765/). Use `--port 8766` if busy. Stop with Ctrl+C.
 On POSIX replace `.venv\Scripts\python` with `.venv/bin/python`.
 Search for Dragon boots or 11840. Press Enter on the star, restart Market and
 open Watchlist to check persistence. Pins live in `~/.osrs-market/market.sqlite3`
 from the first write.
 
-The simulation clock is fixed. Dragon boots show a recent high and a stale low
+In `--offline` mode, the simulation clock is fixed. Dragon boots show a recent high and a stale low
 (over 15 minutes old). Shark has an unknown high trade time. Toxic blowpipe
 has no low quote. These examples do not represent current prices.
+
+Price data in live mode is provided by the [OSRS Wiki Real-time Prices API](https://prices.runescape.wiki/).
+This is a fan-made tool and is not affiliated with Jagex Ltd.
 
 For runtime only use `requirements.txt`. See [design and storage](context/MARKET.md).
 

@@ -1,0 +1,178 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import HTTPException
+
+import app
+import wiki
+from catalogue import pins
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def read(self):
+        return json.dumps(self._payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class ParserTests(unittest.TestCase):
+    def test_parse_mapping(self):
+        payload = [
+            {"id": 4151, "name": " Abyssal whip "},
+            {"id": 11840, "name": "Dragon boots"},
+            {"id": "bad", "name": "Ignored"},
+            {"id": 0, "name": "Zero id"},
+            {"id": True, "name": "Bool id"},
+            {"id": 560, "name": "   "},
+            "not-a-dict",
+        ]
+        self.assertEqual(
+            wiki.parse_mapping(payload),
+            [(4151, "Abyssal whip"), (11840, "Dragon boots")],
+        )
+
+    def test_parse_mapping_rejects_empty_or_wrong_shape(self):
+        with self.assertRaises(ValueError):
+            wiki.parse_mapping({})
+        with self.assertRaises(ValueError):
+            wiki.parse_mapping([])
+
+    def test_parse_latest(self):
+        payload = {
+            "data": {
+                "4151": {
+                    "high": 1538400,
+                    "highTime": 1800000000,
+                    "low": 1495200,
+                    "lowTime": 1799999000,
+                },
+                "12926": {"high": 3200000, "highTime": None, "low": None, "lowTime": None},
+                "554": {"high": 0, "highTime": 1800000000, "low": True, "lowTime": "bad"},
+                "abc": {"high": 100},
+            }
+        }
+        parsed = wiki.parse_latest(payload)
+        self.assertEqual(parsed[4151], (1538400, 1800000000, 1495200, 1799999000))
+        self.assertEqual(parsed[12926], (3200000, None, None, None))
+        self.assertEqual(parsed[554], (0, 1800000000, None, None))
+        self.assertNotIn("abc", parsed)
+
+    def test_parse_latest_rejects_wrong_shape(self):
+        with self.assertRaises(ValueError):
+            wiki.parse_latest([])
+        with self.assertRaises(ValueError):
+            wiki.parse_latest({"data": []})
+
+
+class RefreshLifecycleTests(unittest.TestCase):
+    def test_cold_start_offline_and_recovery_preserves_pins(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            # Cold start before any DB file exists
+            empty = wiki.load_live_catalogue(db_path, now=1800000000)
+            self.assertEqual(empty["items"], [])
+            self.assertIsNone(empty["collected"])
+            self.assertFalse(db_path.exists())
+
+            # Failed first refresh records error without creating fake quotes
+            def fail_opener(req, timeout=15):
+                self.assertIn("osrs-market-suite/", req.get_header("User-agent"))
+                raise TimeoutError("offline")
+
+            res = wiki.refresh(db_path, now_fn=lambda: 1800000010, opener=fail_opener)
+            self.assertFalse(res["ok"])
+            cold = wiki.load_live_catalogue(db_path, now=1800000015)
+            self.assertEqual(cold["items"], [])
+            self.assertIsNone(cold["collected"])
+            self.assertEqual(cold["last_attempt"], 1800000010)
+            self.assertIn("Timed out", cold["last_error"])
+
+            # Recovery fetches mapping + latest
+            calls = []
+
+            def ok_opener(req, timeout=15):
+                calls.append(req.full_url)
+                self.assertIn("osrs-market-suite/", req.get_header("User-agent"))
+                if req.full_url.endswith("/mapping"):
+                    return FakeResponse(
+                        [
+                            {"id": 11840, "name": "Dragon boots"},
+                            {"id": 12926, "name": "Toxic blowpipe"},
+                        ]
+                    )
+                if req.full_url.endswith("/latest"):
+                    return FakeResponse(
+                        {
+                            "data": {
+                                "11840": {
+                                    "high": 162300,
+                                    "highTime": 1799999900,
+                                    "low": 157430,
+                                    "lowTime": 1799998000,
+                                },
+                                "12926": {
+                                    "high": 3200000,
+                                    "highTime": None,
+                                    "low": None,
+                                    "lowTime": None,
+                                },
+                            }
+                        }
+                    )
+                raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+            res = wiki.refresh(db_path, now_fn=lambda: 1800000100, opener=ok_opener)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["refreshed_mapping"])
+            self.assertEqual(res["updated_quotes"], 2)
+            self.assertEqual(len(calls), 2)
+
+            # Pin an item and verify cached quotes & distinct ages
+            pins(db_path, 11840, True)
+            cat = wiki.load_live_catalogue(db_path, now=1800000200, threshold=900)
+            self.assertEqual(cat["collected"], 1800000100)
+            self.assertIsNone(cat["last_error"])
+            boots = next(i for i in cat["items"] if i["id"] == 11840)
+            self.assertEqual(boots["collected"], 1800000100)
+            self.assertEqual(boots["high"]["seconds"], 300)
+            self.assertEqual(boots["high"]["status"], "Recent")
+            self.assertEqual(boots["low"]["seconds"], 2200)
+            self.assertEqual(boots["low"]["status"], "Stale")
+            pipe = next(i for i in cat["items"] if i["id"] == 12926)
+            self.assertEqual(pipe["high"]["status"], "Age unknown")
+            self.assertEqual(pipe["low"]["status"], "Unavailable")
+
+            # Subsequent refresh within mapping TTL skips /mapping
+            calls.clear()
+            res2 = wiki.refresh(db_path, now_fn=lambda: 1800000200, opener=ok_opener)
+            self.assertTrue(res2["ok"])
+            self.assertFalse(res2["refreshed_mapping"])
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].endswith("/latest"))
+
+            # Failed refresh preserves previous quotes, last_collected and pins
+            res3 = wiki.refresh(db_path, now_fn=lambda: 1800000300, opener=fail_opener)
+            self.assertFalse(res3["ok"])
+            after_fail = wiki.load_live_catalogue(db_path, now=1800000350, threshold=900)
+            self.assertEqual(after_fail["collected"], 1800000200)
+            self.assertEqual(after_fail["last_attempt"], 1800000300)
+            self.assertIn("Timed out", after_fail["last_error"])
+            self.assertEqual(pins(db_path), [11840])
+            boots_after = next(i for i in after_fail["items"] if i["id"] == 11840)
+            self.assertEqual(boots_after["high"]["gp"], 162300)
+
+    def test_offline_refresh_endpoint_rejected(self):
+        with patch.object(app, "OFFLINE", True):
+            with self.assertRaises(HTTPException) as raised:
+                app.refresh_now()
+            self.assertEqual(raised.exception.status_code, 409)
