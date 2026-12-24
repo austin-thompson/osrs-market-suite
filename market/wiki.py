@@ -17,6 +17,8 @@ USER_AGENT = "osrs-market-suite/0.3 (+https://github.com/austin-thompson/osrs-ma
 REQUEST_TIMEOUT = 15
 MAPPING_TTL = 86400
 REFRESH_INTERVAL = 60
+VALID_INTERVALS = ("5m", "1h", "6h", "24h")
+HISTORY_TTL = {"5m": 300, "1h": 900, "6h": 3600, "24h": 3600}
 
 _refresh_lock = threading.Lock()
 
@@ -96,6 +98,19 @@ def _init_schema(db: sqlite3.Connection) -> None:
         "collected_at INTEGER NOT NULL)"
     )
     db.execute("CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS price_history ("
+        "source TEXT NOT NULL, "
+        "item_id INTEGER NOT NULL, "
+        "interval TEXT NOT NULL, "
+        "bucket_start INTEGER NOT NULL, "
+        "avg_high_gp INTEGER, "
+        "avg_low_gp INTEGER, "
+        "high_volume INTEGER, "
+        "low_volume INTEGER, "
+        "collected_at INTEGER NOT NULL, "
+        "PRIMARY KEY (source, item_id, interval, bucket_start))"
+    )
 
 
 def _read_meta(db: sqlite3.Connection) -> dict[str, str]:
@@ -272,6 +287,148 @@ def _mapping_collected(path: Path) -> int | None:
         return None
     with closing(sqlite3.connect(path)) as db:
         return _int_meta(_read_meta(db), "mapping_collected")
+
+
+def parse_timeseries(
+    payload: Any,
+) -> list[tuple[int, int | None, int | None, int | None, int | None]]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("Timeseries payload must contain a JSON list under 'data'")
+    by_bucket: dict[int, tuple[int | None, int | None, int | None, int | None]] = {}
+    for entry in payload["data"]:
+        if not isinstance(entry, dict):
+            continue
+        ts = _as_int(entry.get("timestamp"))
+        if ts is None or ts < 0:
+            continue
+        avg_high = _as_int(entry.get("avgHighPrice"))
+        avg_low = _as_int(entry.get("avgLowPrice"))
+        high_vol = _as_int(entry.get("highPriceVolume"))
+        low_vol = _as_int(entry.get("lowPriceVolume"))
+        # Replace repeated buckets rather than summing volume.
+        by_bucket[ts] = (avg_high, avg_low, high_vol, low_vol)
+    return [(ts, *vals) for ts, vals in sorted(by_bucket.items())]
+
+
+def save_history(
+    path: Path,
+    item_id: int,
+    interval: str,
+    buckets: list[tuple[int, int | None, int | None, int | None, int | None]],
+    collected_at: int,
+    source: str = SOURCE,
+) -> None:
+    if interval not in VALID_INTERVALS:
+        raise ValueError(f"Unsupported interval: {interval}")
+    with closing(_ensure_db(path)) as db, db:
+        db.executemany(
+            "INSERT INTO price_history "
+            "(source, item_id, interval, bucket_start, avg_high_gp, avg_low_gp, "
+            "high_volume, low_volume, collected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(source, item_id, interval, bucket_start) DO UPDATE SET "
+            "avg_high_gp = excluded.avg_high_gp, avg_low_gp = excluded.avg_low_gp, "
+            "high_volume = excluded.high_volume, low_volume = excluded.low_volume, "
+            "collected_at = excluded.collected_at",
+            [
+                (source, item_id, interval, ts, avg_high, avg_low, high_vol, low_vol, collected_at)
+                for ts, avg_high, avg_low, high_vol, low_vol in buckets
+            ],
+        )
+
+
+def load_history(
+    path: Path,
+    item_id: int,
+    interval: str,
+    start: int | None = None,
+    end: int | None = None,
+    source: str = SOURCE,
+) -> dict[str, Any]:
+    if interval not in VALID_INTERVALS:
+        raise ValueError(f"Unsupported interval: {interval}")
+    rows = []
+    if path.exists():
+        with closing(sqlite3.connect(path)) as db:
+            exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'price_history'"
+            ).fetchone()
+            if exists:
+                clauses = ["source = ?", "item_id = ?", "interval = ?"]
+                params: list[Any] = [source, item_id, interval]
+                if start is not None:
+                    clauses.append("bucket_start >= ?")
+                    params.append(start)
+                if end is not None:
+                    clauses.append("bucket_start <= ?")
+                    params.append(end)
+                sql = (
+                    "SELECT bucket_start, avg_high_gp, avg_low_gp, high_volume, low_volume, "
+                    "collected_at FROM price_history WHERE "
+                    + " AND ".join(clauses)
+                    + " ORDER BY bucket_start ASC"
+                )
+                rows = db.execute(sql, params).fetchall()
+    buckets = [
+        dict(
+            timestamp=ts,
+            avg_high=avg_high,
+            avg_low=avg_low,
+            high_volume=high_vol,
+            low_volume=low_vol,
+        )
+        for ts, avg_high, avg_low, high_vol, low_vol, _ in rows
+    ]
+    collected = max((r[5] for r in rows), default=None)
+    high_vols = [b["high_volume"] for b in buckets if b["high_volume"] is not None]
+    low_vols = [b["low_volume"] for b in buckets if b["low_volume"] is not None]
+    return dict(
+        source=source,
+        mode="live",
+        item_id=item_id,
+        interval=interval,
+        start=start,
+        end=end,
+        collected=collected,
+        error=None,
+        total_high_volume=sum(high_vols) if high_vols else None,
+        total_low_volume=sum(low_vols) if low_vols else None,
+        buckets=buckets,
+    )
+
+
+def fetch_history(
+    path: Path,
+    item_id: int,
+    interval: str = "1h",
+    *,
+    start: int | None = None,
+    end: int | None = None,
+    base_url: str = BASE_URL,
+    user_agent: str = USER_AGENT,
+    force: bool = False,
+    now_fn: Callable[[], int] = lambda: int(time.time()),
+    opener: Callable[..., Any] = urlopen,
+) -> dict[str, Any]:
+    if interval not in VALID_INTERVALS:
+        raise ValueError(f"Unsupported interval: {interval}")
+    now = now_fn()
+    cached = load_history(path, item_id, interval, start=start, end=end, source=SOURCE)
+    ttl = HISTORY_TTL[interval]
+    all_cached_collected = cached["collected"]
+    if all_cached_collected is None and (start is not None or end is not None):
+        all_cached_collected = load_history(path, item_id, interval, source=SOURCE)["collected"]
+    if not force and all_cached_collected is not None and (now - all_cached_collected) < ttl:
+        return cached
+    url = f"{base_url.rstrip('/')}/timeseries?timestep={interval}&id={item_id}"
+    try:
+        payload = fetch_json(url, user_agent=user_agent, opener=opener)
+        buckets = parse_timeseries(payload)
+        save_history(path, item_id, interval, buckets, now, source=SOURCE)
+        return load_history(path, item_id, interval, start=start, end=end, source=SOURCE)
+    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError) as e:
+        cached["error"] = _format_error(e)
+        return cached
 
 
 def refresh(

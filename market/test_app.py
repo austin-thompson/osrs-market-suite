@@ -65,6 +65,25 @@ def _start_mock_wiki(state: _MockWikiState):
                         }
                     }
                 }
+            elif "/timeseries" in self.path:
+                payload = {
+                    "data": [
+                        {
+                            "timestamp": 1800000000,
+                            "avgHighPrice": 160000,
+                            "avgLowPrice": 155000,
+                            "highPriceVolume": 10,
+                            "lowPriceVolume": 4,
+                        },
+                        {
+                            "timestamp": 1800003600,
+                            "avgHighPrice": state.high,
+                            "avgLowPrice": 157000,
+                            "highPriceVolume": 20,
+                            "lowPriceVolume": 8,
+                        },
+                    ]
+                }
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -125,6 +144,19 @@ class StartupTests(unittest.TestCase):
                     client.open(Request(url + "/pins/999999", method="PUT"), timeout=2)
                 raised.exception.close()
                 self.assertEqual(raised.exception.code, 404)
+                with client.open(url + "/items/11840/history?interval=1h", timeout=2) as response:
+                    history = json.load(response)
+                    self.assertEqual(history["mode"], "offline")
+                    self.assertEqual(len(history["buckets"]), 36)
+                for bad_path, code in (
+                    ("/items/11840/history?interval=2m", 400),
+                    ("/items/999999/history?interval=1h", 404),
+                    ("/items/11840/history?interval=1h&start=10&end=5", 400),
+                ):
+                    with self.assertRaises(HTTPError) as raised:
+                        client.open(url + bad_path, timeout=2)
+                    raised.exception.close()
+                    self.assertEqual(raised.exception.code, code)
             finally:
                 server.terminate()
 
@@ -194,6 +226,18 @@ class StartupTests(unittest.TestCase):
                     self.assertEqual(recovered["items"][0]["high"]["gp"], 175000)
                     with client.open(url + "/pins", timeout=2) as r:
                         self.assertEqual(json.load(r), [11840])
+
+                    # Fetch history twice and confirm repeated buckets do not inflate volume
+                    with client.open(url + "/items/11840/history?interval=1h", timeout=2) as r:
+                        hist1 = json.load(r)
+                    with client.open(
+                        url + "/items/11840/history?interval=1h&refresh=1", timeout=2
+                    ) as r:
+                        hist2 = json.load(r)
+                    self.assertEqual(len(hist1["buckets"]), 2)
+                    self.assertEqual(hist1["total_high_volume"], 30)
+                    self.assertEqual(hist2["total_high_volume"], 30)
+                    self.assertEqual(hist2["buckets"][-1]["avg_high"], 175000)
                 finally:
                     server.terminate()
         finally:

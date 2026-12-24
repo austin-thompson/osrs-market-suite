@@ -1,3 +1,4 @@
+import math
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 NOW = 1800000000
 COLLECTED = NOW - 30
 STALE_AFTER = 900
+INTERVAL_SECONDS = {"5m": 300, "1h": 3600, "6h": 21600, "24h": 86400}
 # Name, high GP, high trade time, low GP, low trade time.
 ITEMS = {
     4151: ("Abyssal whip", 1538400, NOW - 120, 1495200, NOW - 360),
@@ -63,3 +65,53 @@ def pins(path: Path, item_id=None, pinned=False):
             )
             db.execute(sql, (item_id,))
         return [row[0] for row in db.execute("SELECT item_id FROM pins ORDER BY item_id")]
+
+
+def simulated_history(item_id: int, interval: str = "1h", start=None, end=None):
+    if item_id not in ITEMS or interval not in INTERVAL_SECONDS:
+        raise ValueError("Unknown item or interval")
+    _, high, _, low, _ = ITEMS[item_id]
+    step = INTERVAL_SECONDS[interval]
+    anchor = NOW - (NOW % step)
+    count = 36
+    buckets = []
+    for offset in range(count - 1, -1, -1):
+        ts = anchor - offset * step
+        if start is not None and ts < start:
+            continue
+        if end is not None and ts > end:
+            continue
+        wave = 1.0 + math.sin((item_id + offset) * 0.45) * 0.015
+        avg_high = max(1, round(high * wave)) if high is not None else None
+        avg_low = max(1, round(low * (wave - 0.004))) if low is not None else None
+        base_vol = 20 + (item_id % 90)
+        high_vol = max(0, round(base_vol * (1.0 + abs(math.sin(offset * 0.8 + item_id)))))
+        low_vol = (
+            max(0, round(base_vol * 0.8 * (1.0 + abs(math.cos(offset * 0.7)))))
+            if low is not None
+            else None
+        )
+        buckets.append(
+            dict(
+                timestamp=ts,
+                avg_high=avg_high,
+                avg_low=avg_low,
+                high_volume=high_vol,
+                low_volume=low_vol,
+            )
+        )
+    high_vols = [b["high_volume"] for b in buckets if b["high_volume"] is not None]
+    low_vols = [b["low_volume"] for b in buckets if b["low_volume"] is not None]
+    return dict(
+        source="Simulated",
+        mode="offline",
+        item_id=item_id,
+        interval=interval,
+        start=start,
+        end=end,
+        collected=COLLECTED,
+        error=None,
+        total_high_volume=sum(high_vols) if high_vols else None,
+        total_low_volume=sum(low_vols) if low_vols else None,
+        buckets=buckets,
+    )
