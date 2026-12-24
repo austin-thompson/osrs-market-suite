@@ -192,6 +192,16 @@ class RefreshLifecycleTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_volume_and_price_are_independent(self):
+        for volume in (None, 0, 1, 2**63 - 1):
+            for price in (None, 0, 27, 2**63 - 1):
+                row = {"timestamp": 1, "avgHighPrice": price, "lowPriceVolume": volume}
+                for repeats in (1, 2, 9):
+                    self.assertEqual(
+                        wiki.parse_timeseries({"data": [row] * repeats}),
+                        [(1, price, None, None, volume)],
+                    )
+
     def test_parse_timeseries_deduplicates_and_preserves_zero_and_none(self):
         payload = {
             "data": [
