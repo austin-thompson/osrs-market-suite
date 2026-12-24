@@ -11,6 +11,19 @@ import wiki
 from catalogue import pins
 
 
+class InputBounds(unittest.TestCase):
+    def test_latest_schema(self):
+        payload = {"data": {"1": {"high": 5}}}
+        self.assertEqual(wiki.parse_latest(payload), wiki.parse_latest(dict(payload, schema=1)))
+        for version in (True, None, 2):
+            with self.assertRaisesRegex(ValueError, "schema"):
+                wiki.parse_latest(dict(payload, schema=version))
+
+    def test_out_of_range_and_non_decimal_ids(self):
+        payload = {"data": {"1": {"low": -1, "high": 2**63}, "2" * 5000: {}, "\u00b2": {}}}
+        self.assertEqual(wiki.parse_latest(payload), {1: (None, None, None, None)})
+
+
 class FakeResponse:
     def __init__(self, payload):
         self._payload = payload
@@ -179,6 +192,16 @@ class RefreshLifecycleTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_volume_and_price_are_independent(self):
+        for volume in (None, 0, 1, 2**63 - 1):
+            for price in (None, 0, 27, 2**63 - 1):
+                row = {"timestamp": 1, "avgHighPrice": price, "lowPriceVolume": volume}
+                for repeats in (1, 2, 9):
+                    self.assertEqual(
+                        wiki.parse_timeseries({"data": [row] * repeats}),
+                        [(1, price, None, None, volume)],
+                    )
+
     def test_parse_timeseries_deduplicates_and_preserves_zero_and_none(self):
         payload = {
             "data": [
