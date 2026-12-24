@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, NewType
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -23,10 +23,26 @@ HISTORY_TTL = {"5m": 300, "1h": 900, "6h": 3600, "24h": 3600}
 _refresh_lock = threading.Lock()
 
 
+ItemId = NewType("ItemId", int)
+Gold = NewType("Gold", int)
+Quantity = NewType("Quantity", int)
+Latest = tuple[Gold | None, int | None, Gold | None, int | None]
+
+
 def _as_int(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**63:
         return None
     return value
+
+
+def _gold(raw: object) -> Gold | None:
+    value = _as_int(raw)
+    return None if value is None else Gold(value)
+
+
+def _quantity(raw: object) -> Quantity | None:
+    value = _as_int(raw)
+    return None if value is None else Quantity(value)
 
 
 def parse_mapping(payload: Any) -> list[tuple[int, str]]:
@@ -46,21 +62,27 @@ def parse_mapping(payload: Any) -> list[tuple[int, str]]:
     return items
 
 
-def parse_latest(payload: Any) -> dict[int, tuple[int | None, int | None, int | None, int | None]]:
+def parse_latest(payload: Any) -> dict[ItemId, Latest]:
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
         raise ValueError("Latest payload must contain a JSON object under 'data'")
-    quotes: dict[int, tuple[int | None, int | None, int | None, int | None]] = {}
+    quotes: dict[ItemId, Latest] = {}
     for raw_id, entry in payload["data"].items():
-        if not isinstance(raw_id, str) or not raw_id.isdigit() or not isinstance(entry, dict):
+        if (
+            not isinstance(raw_id, str)
+            or not raw_id.isascii()
+            or not raw_id.isdigit()
+            or len(raw_id) > 19
+            or not isinstance(entry, dict)
+        ):
             continue
         item_id = int(raw_id)
-        if item_id <= 0:
+        if not 0 < item_id < 2**63:
             continue
-        high_gp = _as_int(entry.get("high"))
+        high_gp = _gold(entry.get("high"))
         high_time = _as_int(entry.get("highTime"))
-        low_gp = _as_int(entry.get("low"))
+        low_gp = _gold(entry.get("low"))
         low_time = _as_int(entry.get("lowTime"))
-        quotes[item_id] = (high_gp, high_time, low_gp, low_time)
+        quotes[ItemId(item_id)] = (high_gp, high_time, low_gp, low_time)
     return quotes
 
 
@@ -160,7 +182,7 @@ def save_mapping(path: Path, items: list[tuple[int, str]], collected_at: int) ->
 
 def save_quotes(
     path: Path,
-    quotes: dict[int, tuple[int | None, int | None, int | None, int | None]],
+    quotes: dict[ItemId, Latest],
     collected_at: int,
     source: str = SOURCE,
 ) -> None:
@@ -294,17 +316,17 @@ def parse_timeseries(
 ) -> list[tuple[int, int | None, int | None, int | None, int | None]]:
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise ValueError("Timeseries payload must contain a JSON list under 'data'")
-    by_bucket: dict[int, tuple[int | None, int | None, int | None, int | None]] = {}
+    by_bucket: dict[int, tuple[Gold | None, Gold | None, Quantity | None, Quantity | None]] = {}
     for entry in payload["data"]:
         if not isinstance(entry, dict):
             continue
         ts = _as_int(entry.get("timestamp"))
         if ts is None or ts < 0:
             continue
-        avg_high = _as_int(entry.get("avgHighPrice"))
-        avg_low = _as_int(entry.get("avgLowPrice"))
-        high_vol = _as_int(entry.get("highPriceVolume"))
-        low_vol = _as_int(entry.get("lowPriceVolume"))
+        avg_high = _gold(entry.get("avgHighPrice"))
+        avg_low = _gold(entry.get("avgLowPrice"))
+        high_vol = _quantity(entry.get("highPriceVolume"))
+        low_vol = _quantity(entry.get("lowPriceVolume"))
         # Replace repeated buckets rather than summing volume.
         by_bucket[ts] = (avg_high, avg_low, high_vol, low_vol)
     return [(ts, *vals) for ts, vals in sorted(by_bucket.items())]

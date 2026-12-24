@@ -11,6 +11,12 @@ import wiki
 from catalogue import pins
 
 
+class InputBounds(unittest.TestCase):
+    def test_out_of_range_and_non_decimal_ids(self):
+        payload = {"data": {"1": {"low": -1, "high": 2**63}, "2" * 5000: {}, "\u00b2": {}}}
+        self.assertEqual(wiki.parse_latest(payload), {1: (None, None, None, None)})
+
+
 class FakeResponse:
     def __init__(self, payload):
         self._payload = payload
