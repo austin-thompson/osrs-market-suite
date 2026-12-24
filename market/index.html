@@ -33,16 +33,19 @@ aside,#empty{padding:22px}
 b{font-variant-numeric:tabular-nums}
 .line b{font-size:21px}
 .Recent{color:#89dbc1}.Stale,#error{color:#ffbf80}
-footer{margin-top:22px}
+a{color:#ffcf78}
+button:disabled{opacity:.6;cursor:not-allowed}
+footer{margin-top:22px;display:flex;flex-direction:column;gap:4px}
 #count{margin:0 0 10px}
 @media(max-width:740px){section{grid-template-columns:1fr}aside{grid-row:1}input{flex-basis:100%}header{flex-wrap:wrap}.row{gap:5px;padding:6px}}
 </style>
 <main>
-<header><h1>OSRS Market</h1><strong>Offline · Simulated prices</strong></header>
+<header><h1>OSRS Market</h1><strong id="mode">Loading…</strong></header>
 <nav>
 <input id="search" type="search" placeholder="Search by name or item ID" aria-label="Search by name or item ID">
 <button id="all" aria-pressed="true">All items</button>
 <button id="watch" aria-pressed="false">Watchlist</button>
+<button id="refresh" hidden>Refresh</button>
 </nav>
 <p id="error" role="alert"></p>
 <p id="count" role="status">Loading catalogue…</p>
@@ -56,7 +59,10 @@ footer{margin-top:22px}
 <div id="quotes"></div>
 </aside>
 </section>
-<footer id="clock"></footer>
+<footer>
+<span id="clock"></span>
+<span id="attribution"></span>
+</footer>
 </main>
 <script src="/market.js"></script>
 </html>
