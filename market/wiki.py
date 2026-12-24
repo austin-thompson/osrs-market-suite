@@ -65,6 +65,9 @@ def parse_mapping(payload: Any) -> list[tuple[int, str]]:
 def parse_latest(payload: Any) -> dict[ItemId, Latest]:
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
         raise ValueError("Latest payload must contain a JSON object under 'data'")
+    version = payload.get("schema", 1)
+    if type(version) is not int or version != 1:
+        raise ValueError("Unsupported latest prices schema")
     quotes: dict[ItemId, Latest] = {}
     for raw_id, entry in payload["data"].items():
         if (
