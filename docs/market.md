@@ -1,10 +1,10 @@
 # Market implementation guide
 
-[Decision 0005](adr/0005-local-market.md) | [Roadmap](ROADMAP.md)
+[Decision 0005](adr-0005-local-market.md) | [Suite boundaries](adr-0001-suite-boundaries.md) | [Roadmap](../ROADMAP.md)
 
 ## Foundation
 
-[Run and test](../README.md#run-market) from `market/`. One process serves the page and
+[Run and test](../README.md#getting-started) from `market/`. One process serves the page and
 `GET /health` (process availability only). The only setting is the loopback port, default
 8765. Uvicorn logs startup, errors and requests to the console. Keep private values out of URLs.
 No database or network fetch is needed at launch.
