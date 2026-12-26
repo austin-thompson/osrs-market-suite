@@ -41,12 +41,13 @@ See the [roadmap](ROADMAP.md) for active scope.
 
 ## Verify
 
-Run the same checks as the Market CI job from that directory.
+Run the same checks as CI (`lint-type-test` and `market`) from `market/`.
 
 ```powershell
 .venv\Scripts\python -m pip check
 .venv\Scripts\python -m ruff format --check .
 .venv\Scripts\python -m ruff check .
+.venv\Scripts\python -m mypy wiki.py
 .venv\Scripts\python -m unittest -v
 ```
 

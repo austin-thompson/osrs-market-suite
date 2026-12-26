@@ -5,8 +5,9 @@
 ## Foundation
 
 [Run and test](../README.md#getting-started) from `market/`. One process serves the page and
-`GET /health` (process availability only). The only setting is the loopback port, default
-8765. Uvicorn logs startup, errors and requests to the console. Keep private values out of URLs.
+`GET /health` (process availability only). CLI flags are `--port` (loopback port, default
+8765), `--offline` (fixed local simulation), and `--wiki-base-url` (override for the OSRS
+Wiki API base URL). Uvicorn logs startup, errors and requests to the console. Keep private values out of URLs.
 No database or network fetch is needed at launch.
 
 Keep FastAPI at the HTTP boundary. Use plain HTML, CSS and JavaScript.
