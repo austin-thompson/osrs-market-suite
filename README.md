@@ -35,9 +35,9 @@ the page size (`10`, `25`, `50`, `100`, `250` per page, default `10`).
 Price data in live mode is provided by the [OSRS Wiki Real-time Prices API](https://prices.runescape.wiki/).
 This is a fan-made tool and is not affiliated with Jagex Ltd.
 
-For runtime only use `requirements.txt`. See [design and storage](context/MARKET.md).
+For runtime only use `requirements.txt`. See [design and storage](docs/market.md), [suite boundaries](docs/adr-0001-suite-boundaries.md) and [ADR 0005](docs/adr-0005-local-market.md).
 
-See the [roadmap](context/ROADMAP.md) for active scope.
+See the [roadmap](ROADMAP.md) for active scope.
 
 ## Verify
 

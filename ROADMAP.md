@@ -2,7 +2,7 @@
 
 ## Market product
 
-**M3 complete (MVP).** [Run Market](../README.md#run-market) for live OSRS Wiki prices, sortable tables, pagination, and historical price/volume charts.
+**M3 complete (MVP).** [Run Market](README.md#getting-started) for live OSRS Wiki prices, sortable tables, pagination, and historical price/volume charts.
 
 **Next up is a planning checkpoint.** Use Market for a week of everyday price checks before prioritizing post-MVP additions or another suite tool.
 The original simulated chart and sorting demo is available with `git show 00a1805:prototype/index.html`.
@@ -25,4 +25,4 @@ Only Market is scheduled. Pick the next tool by the first recurring need. These 
 | Portfolio | Personal cost basis and realized returns matter | Value manually entered holdings from Market quotes. Keep holdings private |
 | Research | A specific hypothesis and baseline can be tested | Replay a dated snapshot using only data available at the time |
 
-**Considerations**. Keep item IDs, units and UTC timestamps consistent now. Introduce shared code or an exchange format only when a second tool consumes it. Scaling guidance lives in [ADR 0005](adr/0005-local-market.md).
+**Considerations**. Keep item IDs, units and UTC timestamps consistent now. Introduce shared code or an exchange format only when a second tool consumes it. See [suite boundaries](docs/adr-0001-suite-boundaries.md), [design and storage](docs/market.md) and [ADR 0005](docs/adr-0005-local-market.md).
