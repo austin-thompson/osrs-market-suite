@@ -26,14 +26,14 @@ pins and Windows markers, then run the README checks.
   Missing price means unavailable. Missing or future trade time means unknown age.
   A known trade is stale when its age exceeds the threshold. Show last successful
   collection separately. A failed refresh cannot renew a quote.
-- For M3 key aggregates by source, item, interval and UTC bucket start. Replace
-  repeated buckets without adding volume. Keep averages separate from latest trades.
-- When M2 needs refresh, call one operation manually and on an in-process timer.
-  Keep HTTP parsing and SQL outside calculations. See ADR 0005 for scaling triggers.
+- Historical aggregates are keyed by source, item, interval and UTC bucket start. Repeated
+  buckets are replaced without adding volume, and averages stay separate from latest trades.
+- Refresh runs through one operation both manually and on an in-process timer.
+  HTTP parsing and SQL stay outside calculations (`market/test_boundaries.py` enforces
+  module boundaries against root `debt.json`). See ADR 0005 for scaling triggers.
 
-For M2, verify provider fields and usage guidance before live access.
-Test distinct trade, bucket and arrival times, a missing side, stale cached data
-and recovery after a failed refresh. Historical examples are available with
+Provider tests cover distinct trade, bucket and arrival times, a missing side, stale cached
+data and recovery after a failed refresh. Historical examples are available with
 `git show 00a1805:tests/unit/test_osrs_client.py`.
 
 ## Product ownership
