@@ -1,4 +1,4 @@
-fastapi==0.168.3
+fastapi==0.168.4
 uvicorn==0.58.0
 
 # Required dependencies for CPython 3.14
@@ -11,6 +11,6 @@ h11==0.16.0
 idna==3.22
 pydantic==2.14.4
 pydantic-core==2.50.5
-starlette==1.11.1
+starlette==1.11.2
 typing-extensions==4.16.0
 typing-inspection==0.4.5
