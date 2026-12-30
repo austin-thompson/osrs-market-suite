@@ -9,6 +9,7 @@ click==8.5.1
 colorama==0.4.6 ; sys_platform == "win32"
 h11==0.16.0
 idna==3.22
+opentelemetry-api==1.46.2
 pydantic==2.14.4
 pydantic-core==2.50.5
 starlette==1.11.2
