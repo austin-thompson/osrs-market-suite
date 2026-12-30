@@ -3,12 +3,21 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 # Fixed UTC simulation clock so examples stay reproducible across restarts.
 NOW = 1800000000
 COLLECTED = NOW - 30
 STALE_AFTER = 900
 INTERVAL_SECONDS = {"5m": 300, "1h": 3600, "6h": 21600, "24h": 86400}
+VALID_EVENT_STAGES = ("proposal", "poll", "release", "update")
+OFFICIAL_EVENT_HOSTS = frozenset(
+    {
+        "oldschool.runescape.com",
+        "secure.runescape.com",
+        "oldschool.runescape.wiki",
+    }
+)
 # Name, high GP, high trade time, low GP, low trade time.
 ITEMS: dict[int, tuple[str, int | None, int | None, int | None, int | None]] = {
     4151: ("Abyssal whip", 1538400, NOW - 120, 1495200, NOW - 360),
@@ -140,6 +149,38 @@ def evaluate_alert(alert: dict[str, Any], item: dict[str, Any] | None) -> dict[s
         status="Triggered" if triggered else "Watching",
         reason=None,
     )
+
+
+def validate_event_url(raw_url: str) -> str:
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise ValueError("Event URL must be a non-empty string")
+    parts = urlsplit(raw_url.strip())
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() != "https" or host not in OFFICIAL_EVENT_HOSTS:
+        raise ValueError("Event URL must use https on an official OSRS host")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("Event URL must not contain credentials")
+    if parts.port is not None and parts.port != 443:
+        raise ValueError("Event URL must use standard HTTPS port")
+    return urlunsplit(("https", host, parts.path or "/", parts.query, ""))
+
+
+def map_events_to_buckets(
+    events: list[dict[str, Any]], buckets: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not buckets:
+        return []
+    min_ts = buckets[0]["timestamp"]
+    max_ts = buckets[-1]["timestamp"]
+    span = max_ts - min_ts
+    mapped: list[dict[str, Any]] = []
+    for ev in events:
+        ts = ev.get("published_at")
+        if not isinstance(ts, int) or ts < min_ts or ts > max_ts:
+            continue
+        x_frac = 0.5 if span <= 0 else (ts - min_ts) / span
+        mapped.append(dict(**ev, x_frac=x_frac))
+    return mapped
 
 
 def catalogue() -> dict[str, Any]:

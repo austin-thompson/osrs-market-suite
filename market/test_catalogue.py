@@ -6,7 +6,15 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 import app
-from catalogue import catalogue, daily_metrics, evaluate_alert, pins, quote
+from catalogue import (
+    catalogue,
+    daily_metrics,
+    evaluate_alert,
+    map_events_to_buckets,
+    pins,
+    quote,
+    validate_event_url,
+)
 
 
 class QuoteTests(unittest.TestCase):
@@ -97,6 +105,40 @@ class QuoteTests(unittest.TestCase):
         self.assertFalse(res_missing["triggered"])
         self.assertEqual(res_missing["status"], "Paused")
         self.assertEqual(res_missing["reason"], "Unavailable")
+
+    def test_event_url_validation_and_bucket_mapping(self):
+        self.assertEqual(
+            validate_event_url(" https://OldSchool.RuneScape.com/news/post#section "),
+            "https://oldschool.runescape.com/news/post",
+        )
+        self.assertEqual(
+            validate_event_url("https://oldschool.runescape.wiki/w/Update:Test?a=1#top"),
+            "https://oldschool.runescape.wiki/w/Update:Test?a=1",
+        )
+        for bad in (
+            "",
+            "http://oldschool.runescape.com/news",
+            "javascript:alert(1)",
+            "https://example.com/news",
+            "https://user:pass@oldschool.runescape.com/news",
+            "https://oldschool.runescape.com:8443/news",
+        ):
+            with self.assertRaises(ValueError):
+                validate_event_url(bad)
+
+        buckets = [{"timestamp": 1000}, {"timestamp": 1500}, {"timestamp": 2000}]
+        events = [
+            {"id": 1, "published_at": 900},
+            {"id": 2, "published_at": 1250},
+            {"id": 3, "published_at": 2000},
+            {"id": 4, "published_at": 2500},
+        ]
+        mapped = map_events_to_buckets(events, buckets)
+        self.assertEqual([e["id"] for e in mapped], [2, 3])
+        self.assertAlmostEqual(mapped[0]["x_frac"], 0.25)
+        self.assertAlmostEqual(mapped[1]["x_frac"], 1.0)
+        self.assertEqual(map_events_to_buckets(events, [{"timestamp": 1250}])[0]["x_frac"], 0.5)
+        self.assertEqual(map_events_to_buckets(events, []), [])
 
 
 class PinTests(unittest.TestCase):

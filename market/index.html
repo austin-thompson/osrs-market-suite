@@ -46,6 +46,13 @@ b{font-variant-numeric:tabular-nums}
 .alert-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #243339;font-size:13px}
 .alert-row button{padding:3px 8px;font-size:12px}
 .badge{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:#304449;color:#ffcf78;font-size:11px;vertical-align:middle}
+.events-box{margin-top:14px;border-top:1px solid #37474f;padding-top:12px}
+.events-box summary{cursor:pointer;color:#ffcf78;font-size:13px;margin-top:8px}
+.event-form{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.event-form input,.event-form select{padding:6px 8px;font-size:13px}
+.event-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #243339;font-size:13px}
+.event-row .actions{display:flex;gap:4px}
+.event-row button{padding:3px 8px;font-size:12px}
 .history-box{margin-top:18px;border-top:1px solid #37474f;padding-top:14px}
 .intervals{margin:10px 0;flex-wrap:wrap}
 .intervals button{padding:5px 10px;font-size:13px}
@@ -145,6 +152,26 @@ footer{margin-top:22px;display:flex;flex-direction:column;gap:4px}
 <span><i class="swatch" style="background:#527b9c;height:8px"></i>Volume</span>
 </div>
 <p id="history-meta"></p>
+<div class="events-box">
+<h3>Official events</h3>
+<small>Dated Jagex/Wiki references only — markers do not imply causation.</small>
+<div id="event-list"></div>
+<details id="event-details">
+<summary>+ Add official event</summary>
+<form id="event-form" class="event-form">
+<input id="event-title" type="text" placeholder="Event title (e.g., Combat Rebalance)" maxlength="200" required>
+<input id="event-url" type="url" placeholder="https://oldschool.runescape.com/..." required>
+<select id="event-stage" aria-label="Event stage">
+<option value="proposal">Proposal</option>
+<option value="poll">Poll</option>
+<option value="release">Release</option>
+<option value="update">Update</option>
+</select>
+<input id="event-date" type="datetime-local" aria-label="Published UTC date and time" required>
+<button type="submit">Save event</button>
+</form>
+</details>
+</div>
 </div>
 </aside>
 </section>
