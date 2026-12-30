@@ -2,6 +2,7 @@ import math
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 # Fixed UTC simulation clock so examples stay reproducible across restarts.
 NOW = 1800000000
@@ -9,7 +10,7 @@ COLLECTED = NOW - 30
 STALE_AFTER = 900
 INTERVAL_SECONDS = {"5m": 300, "1h": 3600, "6h": 21600, "24h": 86400}
 # Name, high GP, high trade time, low GP, low trade time.
-ITEMS = {
+ITEMS: dict[int, tuple[str, int | None, int | None, int | None, int | None]] = {
     4151: ("Abyssal whip", 1538400, NOW - 120, 1495200, NOW - 360),
     11840: ("Dragon boots", 162300, NOW - 180, 157430, NOW - 4200),
     560: ("Death rune", 179, NOW - 45, 174, NOW - 60),
@@ -21,7 +22,7 @@ ITEMS = {
 }
 
 
-def quote(price, traded, now, threshold):
+def quote(price: int | None, traded: int | None, now: int, threshold: int) -> dict[str, Any]:
     age = None
     if price is None:
         status = "Unavailable"
@@ -33,7 +34,7 @@ def quote(price, traded, now, threshold):
     return dict(gp=price, traded=traded, seconds=age, status=status)
 
 
-def catalogue():
+def catalogue() -> dict[str, Any]:
     return dict(
         source="Simulated",
         collected=COLLECTED,
@@ -51,7 +52,7 @@ def catalogue():
     )
 
 
-def pins(path: Path, item_id=None, pinned=False):
+def pins(path: Path, item_id: int | None = None, pinned: bool = False) -> list[int]:
     if item_id is None and not path.exists():
         return []
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,14 +68,16 @@ def pins(path: Path, item_id=None, pinned=False):
         return [row[0] for row in db.execute("SELECT item_id FROM pins ORDER BY item_id")]
 
 
-def simulated_history(item_id: int, interval: str = "1h", start=None, end=None):
+def simulated_history(
+    item_id: int, interval: str = "1h", start: int | None = None, end: int | None = None
+) -> dict[str, Any]:
     if item_id not in ITEMS or interval not in INTERVAL_SECONDS:
         raise ValueError("Unknown item or interval")
     _, high, _, low, _ = ITEMS[item_id]
     step = INTERVAL_SECONDS[interval]
     anchor = NOW - (NOW % step)
     count = 36
-    buckets = []
+    buckets: list[dict[str, Any]] = []
     for offset in range(count - 1, -1, -1):
         ts = anchor - offset * step
         if start is not None and ts < start:
