@@ -17,6 +17,11 @@ const perPageSelect = byId("per-page");
 const prevPage = byId("prev-page");
 const nextPage = byId("next-page");
 const pageInfo = byId("page-info");
+const alertForm = byId("alert-form");
+const alertSide = byId("alert-side");
+const alertDir = byId("alert-dir");
+const alertGp = byId("alert-gp");
+const alertList = byId("alert-list");
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SORT_COLUMNS = {
   name: {label: "Item", text: true, value: item => item.name},
@@ -39,14 +44,19 @@ function formatAge(seconds) {
   return hours + "h " + mins + "m";
 }
 
-let items = [], pins = [], selectedId = null, onlyPinned = false, saving = false, refreshing = false;
+let items = [], pins = [], alerts = [], selectedId = null, onlyPinned = false, saving = false, refreshing = false;
 let mode = "offline", lastError = null, hasLoaded = false;
 let sortKey = null, sortDir = 0; // 0 = none, 1 = asc, -1 = desc
 let interval = "1h", historyToken = 0, loadedHistoryKey = "";
 let page = 1, pageSize = Number(perPageSelect.value) || 10;
 
-async function request(path, method = "GET") {
-  const response = await fetch(path, {method, cache: "no-store"});
+async function request(path, method = "GET", body = null) {
+  const opts = {method, cache: "no-store"};
+  if (body !== null) {
+    opts.headers = {"Content-Type": "application/json"};
+    opts.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, opts);
   if (!response.ok) throw new Error(response.status);
   return response.json();
 }
@@ -153,7 +163,11 @@ function renderChart(history) {
   }
 
   const plotW = 390, priceTop = 14, priceH = 122, volTop = 158, volH = 52;
-  const xFor = idx => buckets.length === 1 ? plotW / 2 : (plotW * idx) / (buckets.length - 1);
+  const minTs = buckets[0].timestamp;
+  const maxTs = buckets[buckets.length - 1].timestamp;
+  const tsSpan = maxTs - minTs;
+  const xForTs = ts => tsSpan <= 0 ? plotW / 2 : (plotW * (ts - minTs)) / tsSpan;
+  const xFor = idx => xForTs(buckets[idx].timestamp);
 
   if (prices.length) {
     const minP = Math.min(...prices);
@@ -277,6 +291,47 @@ function select(item, forceHistory = false) {
   if (forceHistory || prevId !== item.id || loadedHistoryKey !== item.id + ":" + interval) {
     loadHistory(item.id, forceHistory);
   }
+  renderItemAlerts();
+}
+
+function renderItemAlerts() {
+  alertList.replaceChildren();
+  if (selectedId === null) return;
+  const itemAlerts = alerts.filter(a => a.item_id === selectedId);
+  if (!itemAlerts.length) {
+    alertList.append(element("small", "No alerts set for this item."));
+    return;
+  }
+  for (const a of itemAlerts) {
+    const row = element("div", "", "alert-row");
+    const sym = a.direction === "above" ? "≥" : "≤";
+    const sideLabel = a.side === "high" ? "High" : "Low";
+    const statusText = a.status === "Paused" && a.reason ? "Paused · " + a.reason : a.status;
+    const info = element("span", sideLabel + " " + sym + " " + gpShort(a.threshold_gp) + " GP · ");
+    info.append(element("span", statusText, a.status));
+    const del = element("button", "Remove");
+    del.type = "button";
+    del.onclick = async () => {
+      try {
+        await request("/alerts/" + a.id, "DELETE");
+        await loadAlerts();
+      } catch {
+        error.textContent = "Could not remove alert.";
+      }
+    };
+    row.append(info, del);
+    alertList.append(row);
+  }
+}
+
+async function loadAlerts() {
+  try {
+    const data = await request("/alerts");
+    alerts = data.alerts || [];
+    render();
+  } catch {
+    // Non-fatal: keep catalogue usable even if alerts fail.
+  }
 }
 
 async function toggle(item, star) {
@@ -333,6 +388,9 @@ function render() {
 
     const nameCell = element("td", "");
     const pick = element("button", item.name, "pick");
+    if (alerts.some(a => a.item_id === item.id && a.triggered)) {
+      pick.append(element("span", "Alert", "badge"));
+    }
     pick.append(element("small", "#" + item.id));
     pick.onclick = () => select(item);
     nameCell.append(pick);
@@ -349,8 +407,10 @@ function render() {
   const suffix = matches.length > visible.length ?
     " (showing " + (startIdx + 1).toLocaleString("en-US") + "–" +
     (startIdx + visible.length).toLocaleString("en-US") + ")" : "";
+  const triggered = alerts.filter(a => a.triggered).length;
+  const alertNote = triggered > 0 ? " · " + triggered + (triggered === 1 ? " alert triggered" : " alerts triggered") : "";
   byId("count").textContent = matches.length.toLocaleString("en-US") +
-    (matches.length === 1 ? " item" : " items") + suffix;
+    (matches.length === 1 ? " item" : " items") + suffix + alertNote;
   pager.hidden = !matches.length;
   pageInfo.textContent = "Page " + page.toLocaleString("en-US") + " of " + totalPages.toLocaleString("en-US");
   prevPage.disabled = page <= 1;
@@ -375,6 +435,12 @@ async function loadCatalogue() {
   const data = await request("/catalogue");
   items = data.items;
   updateStatus(data);
+  try {
+    const alertData = await request("/alerts");
+    alerts = alertData.alerts || [];
+  } catch {
+    // Non-fatal if alerts endpoint unavailable.
+  }
   render();
   hasLoaded = true;
 }
@@ -407,6 +473,28 @@ async function start() {
   }
   search.oninput = () => { page = 1; render(); };
   refresh.onclick = triggerRefresh;
+  alertForm.onsubmit = async ev => {
+    ev.preventDefault();
+    if (selectedId === null) return;
+    const threshold = Number(alertGp.value);
+    if (!Number.isInteger(threshold) || threshold <= 0) {
+      error.textContent = "Alert threshold must be a positive whole GP amount.";
+      return;
+    }
+    try {
+      await request("/alerts", "POST", {
+        item_id: selectedId,
+        side: alertSide.value,
+        direction: alertDir.value,
+        threshold_gp: threshold,
+      });
+      alertGp.value = "";
+      if (!error.textContent.startsWith("Refresh failed:")) error.textContent = "";
+      await loadAlerts();
+    } catch {
+      error.textContent = "Could not save alert. Check storage and try again.";
+    }
+  };
   perPageSelect.onchange = () => {
     pageSize = Number(perPageSelect.value) || 10;
     page = 1;

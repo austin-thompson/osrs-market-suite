@@ -105,6 +105,43 @@ def daily_metrics(
     )
 
 
+def evaluate_alert(alert: dict[str, Any], item: dict[str, Any] | None) -> dict[str, Any]:
+    item_name = item["name"] if item is not None else None
+    side_quote = item.get(alert["side"]) if item is not None else None
+    if side_quote is None:
+        return dict(
+            **alert,
+            item_name=item_name,
+            current_gp=None,
+            triggered=False,
+            status="Paused",
+            reason="Unavailable",
+        )
+    current_gp = side_quote.get("gp")
+    quote_status = side_quote.get("status")
+    if quote_status != "Recent" or current_gp is None:
+        return dict(
+            **alert,
+            item_name=item_name,
+            current_gp=current_gp,
+            triggered=False,
+            status="Paused",
+            reason=quote_status or "Unavailable",
+        )
+    threshold_gp = alert["threshold_gp"]
+    triggered = (
+        current_gp >= threshold_gp if alert["direction"] == "above" else current_gp <= threshold_gp
+    )
+    return dict(
+        **alert,
+        item_name=item_name,
+        current_gp=current_gp,
+        triggered=triggered,
+        status="Triggered" if triggered else "Watching",
+        reason=None,
+    )
+
+
 def catalogue() -> dict[str, Any]:
     items = []
     for key, (name, high, ht, low, lt) in ITEMS.items():

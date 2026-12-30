@@ -26,7 +26,7 @@ jobs:
       - run: python -m pip check
       - run: python -m ruff format --check .
       - run: python -m ruff check .
-      - run: python -m mypy wiki.py app.py catalogue.py
+      - run: python -m mypy wiki.py app.py catalogue.py store.py
 
   market:
     runs-on: ubuntu-latest

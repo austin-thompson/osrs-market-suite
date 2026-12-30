@@ -6,7 +6,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 import app
-from catalogue import catalogue, daily_metrics, pins, quote
+from catalogue import catalogue, daily_metrics, evaluate_alert, pins, quote
 
 
 class QuoteTests(unittest.TestCase):
@@ -64,6 +64,39 @@ class QuoteTests(unittest.TestCase):
         self.assertIsNone(by_id[554]["daily"]["volume"])
         self.assertEqual(by_id[11840]["daily"]["basis"], "high")
         self.assertEqual(by_id[385]["daily"]["basis"], "low")
+
+    def test_evaluate_alert_suppression_and_thresholds(self):
+        by_id = {i["id"]: i for i in catalogue()["items"]}
+        # Exact boundary on Abyssal whip high=1538400 (Recent)
+        alert_hit = dict(id=1, item_id=4151, side="high", direction="above", threshold_gp=1538400)
+        res_hit = evaluate_alert(alert_hit, by_id[4151])
+        self.assertTrue(res_hit["triggered"])
+        self.assertEqual(res_hit["status"], "Triggered")
+
+        alert_watch = dict(id=2, item_id=4151, side="high", direction="above", threshold_gp=1538401)
+        res_watch = evaluate_alert(alert_watch, by_id[4151])
+        self.assertFalse(res_watch["triggered"])
+        self.assertEqual(res_watch["status"], "Watching")
+
+        # Stale quote (Dragon boots low), Age unknown (Shark high), Unavailable (Blowpipe low)
+        for item_id, side, reason in (
+            (11840, "low", "Stale"),
+            (385, "high", "Age unknown"),
+            (12926, "low", "Unavailable"),
+        ):
+            res = evaluate_alert(
+                dict(id=3, item_id=item_id, side=side, direction="below", threshold_gp=10_000_000),
+                by_id[item_id],
+            )
+            self.assertFalse(res["triggered"])
+            self.assertEqual(res["status"], "Paused")
+            self.assertEqual(res["reason"], reason)
+
+        # Missing item
+        res_missing = evaluate_alert(alert_hit, None)
+        self.assertFalse(res_missing["triggered"])
+        self.assertEqual(res_missing["status"], "Paused")
+        self.assertEqual(res_missing["reason"], "Unavailable")
 
 
 class PinTests(unittest.TestCase):
