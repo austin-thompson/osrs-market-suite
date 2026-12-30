@@ -190,6 +190,70 @@ def remove_alert(alert_id: int) -> dict[str, int]:
     return {"deleted": alert_id}
 
 
+class EventCreate(BaseModel):
+    title: str
+    source_url: str
+    stage: Literal["proposal", "poll", "release", "update"]
+    published_at: int
+    item_ids: list[int]
+
+
+@app.get("/items/{item_id}/events")
+def item_events(item_id: int, start: int | None = None, end: int | None = None) -> dict[str, Any]:
+    if start is not None and end is not None and start > end:
+        raise HTTPException(400, "start must be <= end")
+    try:
+        events = store.list_item_events(DATABASE, item_id, start=start, end=end)
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Event storage unavailable") from exc
+    return {"item_id": item_id, "events": events}
+
+
+@app.post("/events", status_code=201)
+def add_event(body: EventCreate) -> dict[str, Any]:
+    if not body.item_ids:
+        raise HTTPException(400, "item_ids must not be empty")
+    for item_id in body.item_ids:
+        if not _is_known(item_id):
+            raise HTTPException(404, f"Unknown item {item_id}")
+    try:
+        return store.create_event(
+            DATABASE,
+            body.title,
+            body.source_url,
+            body.stage,
+            body.published_at,
+            body.item_ids,
+            int(time.time()),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Event storage unavailable") from exc
+
+
+@app.delete("/events/{event_id}")
+def remove_event(event_id: int) -> dict[str, int]:
+    try:
+        deleted = store.delete_event(DATABASE, event_id)
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Event storage unavailable") from exc
+    if not deleted:
+        raise HTTPException(404, "Event not found")
+    return {"deleted": event_id}
+
+
+@app.delete("/events/{event_id}/items/{item_id}")
+def unlink_event(event_id: int, item_id: int) -> dict[str, int]:
+    try:
+        removed = store.unlink_event_item(DATABASE, event_id, item_id)
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Event storage unavailable") from exc
+    if not removed:
+        raise HTTPException(404, "Event link not found")
+    return {"unlinked": item_id, "event_id": event_id}
+
+
 @app.get("/")
 async def home() -> FileResponse:
     return FileResponse(Path(__file__).with_name("index.html"))

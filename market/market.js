@@ -22,6 +22,18 @@ const alertSide = byId("alert-side");
 const alertDir = byId("alert-dir");
 const alertGp = byId("alert-gp");
 const alertList = byId("alert-list");
+const eventList = byId("event-list");
+const eventForm = byId("event-form");
+const eventTitle = byId("event-title");
+const eventUrl = byId("event-url");
+const eventStage = byId("event-stage");
+const eventDate = byId("event-date");
+const eventDetails = byId("event-details");
+const OFFICIAL_EVENT_HOSTS = new Set([
+  "oldschool.runescape.com",
+  "secure.runescape.com",
+  "oldschool.runescape.wiki",
+]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SORT_COLUMNS = {
   name: {label: "Item", text: true, value: item => item.name},
@@ -138,7 +150,66 @@ function updateStatus(data) {
   }
 }
 
-function renderChart(history) {
+function isSafeOfficialUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" && OFFICIAL_EVENT_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function renderItemEvents(events) {
+  eventList.replaceChildren();
+  if (!events.length) {
+    eventList.append(element("small", "No official events linked to this item."));
+    return;
+  }
+  for (const ev of events) {
+    const row = element("div", "", "event-row");
+    const info = element("span", "");
+    info.append(element("span", ev.stage, "badge"));
+    info.append(" ");
+    if (isSafeOfficialUrl(ev.source_url)) {
+      const link = element("a", ev.title);
+      link.href = ev.source_url;
+      link.target = "_blank";
+      link.rel = "noreferrer noopener";
+      info.append(link);
+    } else {
+      info.append(element("span", ev.title));
+    }
+    info.append(element("small", utcShort(ev.published_at)));
+    const actions = element("span", "", "actions");
+    const unlink = element("button", "Unlink");
+    unlink.type = "button";
+    unlink.onclick = async () => {
+      try {
+        await request("/events/" + ev.id + "/items/" + selectedId, "DELETE");
+        loadedHistoryKey = "";
+        await loadHistory(selectedId);
+      } catch {
+        error.textContent = "Could not unlink event.";
+      }
+    };
+    const del = element("button", "Delete");
+    del.type = "button";
+    del.onclick = async () => {
+      try {
+        await request("/events/" + ev.id, "DELETE");
+        loadedHistoryKey = "";
+        await loadHistory(selectedId);
+      } catch {
+        error.textContent = "Could not delete event.";
+      }
+    };
+    actions.append(unlink, del);
+    row.append(info, actions);
+    eventList.append(row);
+  }
+}
+
+function renderChart(history, events = []) {
   chartSvg.replaceChildren();
   rangeStart.textContent = "";
   rangeEnd.textContent = "";
@@ -215,6 +286,18 @@ function renderChart(history) {
 
   rangeStart.textContent = utcShort(buckets[0].timestamp);
   rangeEnd.textContent = utcShort(buckets[buckets.length - 1].timestamp);
+  for (const ev of events) {
+    if (ev.published_at < minTs || ev.published_at > maxTs) continue;
+    const x = xForTs(ev.published_at).toFixed(1);
+    const group = svgEl("g");
+    group.append(svgEl("title", ev.stage + " · " + ev.title + " · " + utcShort(ev.published_at)));
+    group.append(svgEl("line", {
+      x1: x, y1: priceTop, x2: x, y2: volTop + volH,
+      stroke: "#ffcf78", "stroke-width": 1.2, "stroke-dasharray": "3 3",
+    }));
+    group.append(svgEl("circle", {cx: x, cy: priceTop - 4, r: 3.5, fill: "#ffcf78"}));
+    chartSvg.append(group);
+  }
   const parts = [
     buckets.length + (buckets.length === 1 ? " bucket" : " buckets"),
     "High vol " + gpShort(history.total_high_volume),
@@ -232,10 +315,15 @@ async function loadHistory(itemId, force = false) {
   historyError.hidden = true;
   try {
     const query = "?interval=" + encodeURIComponent(interval) + (force ? "&refresh=1" : "");
-    const history = await request("/items/" + itemId + "/history" + query);
+    const [history, evData] = await Promise.all([
+      request("/items/" + itemId + "/history" + query),
+      request("/items/" + itemId + "/events").catch(() => ({events: []})),
+    ]);
     if (token !== historyToken || selectedId !== itemId) return;
     loadedHistoryKey = key;
-    renderChart(history);
+    const itemEvents = evData.events || [];
+    renderChart(history, itemEvents);
+    renderItemEvents(itemEvents);
   } catch {
     if (token !== historyToken) return;
     chartSvg.replaceChildren();
@@ -493,6 +581,33 @@ async function start() {
       await loadAlerts();
     } catch {
       error.textContent = "Could not save alert. Check storage and try again.";
+    }
+  };
+  eventForm.onsubmit = async ev => {
+    ev.preventDefault();
+    if (selectedId === null) return;
+    const parsedMs = Date.parse(eventDate.value + "Z");
+    if (!Number.isFinite(parsedMs)) {
+      error.textContent = "Enter a valid UTC event date and time.";
+      return;
+    }
+    try {
+      await request("/events", "POST", {
+        title: eventTitle.value.trim(),
+        source_url: eventUrl.value.trim(),
+        stage: eventStage.value,
+        published_at: Math.floor(parsedMs / 1000),
+        item_ids: [selectedId],
+      });
+      eventTitle.value = "";
+      eventUrl.value = "";
+      eventDate.value = "";
+      eventDetails.open = false;
+      if (!error.textContent.startsWith("Refresh failed:")) error.textContent = "";
+      loadedHistoryKey = "";
+      await loadHistory(selectedId);
+    } catch {
+      error.textContent = "Could not save event. Use an https:// official OSRS URL.";
     }
   };
   perPageSelect.onchange = () => {
