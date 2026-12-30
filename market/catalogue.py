@@ -9,6 +9,12 @@ from urllib.parse import urlsplit, urlunsplit
 NOW = 1800000000
 COLLECTED = NOW - 30
 STALE_AFTER = 900
+TAX_RATE_NUM = 2
+TAX_RATE_DEN = 100
+TAX_CAP = 5_000_000
+# Verified 2026-12-29: 2% GE tax (since 2025-05-28), 5M cap at 250M GP.
+# Old School bond (13190) is explicitly tax-exempt; low-value (<50 GP) items floor to 0.
+TAX_EXEMPT_IDS = frozenset({13190})
 INTERVAL_SECONDS = {"5m": 300, "1h": 3600, "6h": 21600, "24h": 86400}
 VALID_EVENT_STAGES = ("proposal", "poll", "release", "update")
 OFFICIAL_EVENT_HOSTS = frozenset(
@@ -38,6 +44,17 @@ DAILY_24H: dict[int, tuple[int | None, int | None, int | None, int | None]] = {
     11802: (11200000, 35, 11150000, 28),
     1515: (264, 0, 258, 0),
     12926: (3150000, 110, None, None),
+}
+# Simulated 4-hour Grand Exchange buy limits.
+BUY_LIMITS: dict[int, int] = {
+    4151: 70,
+    11840: 70,
+    560: 25000,
+    385: 13000,
+    11802: 8,
+    1515: 12000,
+    554: 50000,
+    12926: 8,
 }
 
 
@@ -183,19 +200,59 @@ def map_events_to_buckets(
     return mapped
 
 
+def ge_tax(sell_gp: int, item_id: int | None = None) -> int:
+    if sell_gp <= 0 or (item_id is not None and item_id in TAX_EXEMPT_IDS):
+        return 0
+    return min((sell_gp * TAX_RATE_NUM) // TAX_RATE_DEN, TAX_CAP)
+
+
+def margin_metrics(
+    high_gp: int | None,
+    low_gp: int | None,
+    buy_limit: int | None,
+    item_id: int | None = None,
+) -> dict[str, Any]:
+    tax_exempt = item_id is not None and item_id in TAX_EXEMPT_IDS
+    tax = ge_tax(high_gp, item_id) if high_gp is not None else None
+    tax_capped = tax is not None and not tax_exempt and tax >= TAX_CAP
+    if high_gp is None or low_gp is None or low_gp <= 0 or tax is None:
+        return dict(
+            tax=tax,
+            tax_exempt=tax_exempt,
+            tax_capped=tax_capped,
+            margin=None,
+            roi_pct=None,
+            max_profit=None,
+        )
+    margin = high_gp - low_gp - tax
+    roi_pct = round((margin * 100) / low_gp, 2)
+    max_profit = margin * buy_limit if buy_limit is not None else None
+    return dict(
+        tax=tax,
+        tax_exempt=tax_exempt,
+        tax_capped=tax_capped,
+        margin=margin,
+        roi_pct=roi_pct,
+        max_profit=max_profit,
+    )
+
+
 def catalogue() -> dict[str, Any]:
     items = []
     for key, (name, high, ht, low, lt) in ITEMS.items():
         high_q = quote(high, ht, NOW, STALE_AFTER)
         low_q = quote(low, lt, NOW, STALE_AFTER)
         avg_h, vol_h, avg_l, vol_l = DAILY_24H.get(key, (None, None, None, None))
+        buy_limit = BUY_LIMITS.get(key)
         items.append(
             dict(
                 id=key,
                 name=name,
+                buy_limit=buy_limit,
                 high=high_q,
                 low=low_q,
                 daily=daily_metrics(high_q, low_q, avg_h, vol_h, avg_l, vol_l),
+                metrics=margin_metrics(high, low, buy_limit, key),
             )
         )
     return dict(

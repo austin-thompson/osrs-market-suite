@@ -52,7 +52,7 @@ def _start_mock_wiki(state: _MockWikiState):
                 self.end_headers()
                 return
             if self.path.endswith("/mapping"):
-                payload = [{"id": 11840, "name": "Dragon boots"}]
+                payload = [{"id": 11840, "name": "Dragon boots", "limit": 70}]
             elif self.path.endswith("/latest"):
                 now = int(time.time())
                 payload = {
@@ -210,6 +210,8 @@ class StartupTests(unittest.TestCase):
                     self.assertEqual(cat["mode"], "live")
                     self.assertEqual(len(cat["items"]), 1)
                     self.assertEqual(cat["items"][0]["id"], 11840)
+                    self.assertEqual(cat["items"][0]["buy_limit"], 70)
+                    self.assertIsNotNone(cat["items"][0]["metrics"]["margin"])
                     self.assertEqual(cat["items"][0]["daily"]["volume"], 600)
                     self.assertEqual(cat["items"][0]["daily"]["basis"], "high")
                     self.assertTrue(

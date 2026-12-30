@@ -77,6 +77,8 @@ footer{margin-top:22px;display:flex;flex-direction:column;gap:4px}
 <input id="search" type="search" placeholder="Search by name or item ID" aria-label="Search by name or item ID">
 <button id="all" aria-pressed="true">All items</button>
 <button id="watch" aria-pressed="false">Watchlist</button>
+<button id="view-activity" aria-pressed="true">Activity</button>
+<button id="view-margins" aria-pressed="false">Margins</button>
 <button id="refresh" hidden>Refresh</button>
 </nav>
 <p id="error" role="alert"></p>
@@ -90,8 +92,10 @@ footer{margin-top:22px;display:flex;flex-direction:column;gap:4px}
 <th scope="col" aria-sort="none"><button id="sort-name" data-sort="name">Item ↕</button></th>
 <th scope="col" aria-sort="none"><button id="sort-high" data-sort="high">High · GP ↕</button></th>
 <th scope="col" aria-sort="none"><button id="sort-low" data-sort="low">Low · GP ↕</button></th>
-<th scope="col" aria-sort="none"><button id="sort-volume" data-sort="volume">24h Vol ↕</button></th>
-<th scope="col" aria-sort="none"><button id="sort-change" data-sort="change">vs 24h Avg ↕</button></th>
+<th scope="col" aria-sort="none" class="col-activity"><button id="sort-volume" data-sort="volume">24h Vol ↕</button></th>
+<th scope="col" aria-sort="none" class="col-activity"><button id="sort-change" data-sort="change">vs 24h Avg ↕</button></th>
+<th scope="col" aria-sort="none" class="col-margins" hidden><button id="sort-margin" data-sort="margin">Margin · GP ↕</button></th>
+<th scope="col" aria-sort="none" class="col-margins" hidden><button id="sort-roi" data-sort="roi">ROI % ↕</button></th>
 </tr>
 </thead>
 <tbody id="rows"></tbody>

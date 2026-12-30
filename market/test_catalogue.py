@@ -10,7 +10,9 @@ from catalogue import (
     catalogue,
     daily_metrics,
     evaluate_alert,
+    ge_tax,
     map_events_to_buckets,
+    margin_metrics,
     pins,
     quote,
     validate_event_url,
@@ -139,6 +141,58 @@ class QuoteTests(unittest.TestCase):
         self.assertAlmostEqual(mapped[1]["x_frac"], 1.0)
         self.assertEqual(map_events_to_buckets(events, [{"timestamp": 1250}])[0]["x_frac"], 0.5)
         self.assertEqual(map_events_to_buckets(events, []), [])
+
+    def test_ge_tax_and_margin_metrics(self):
+        # Tax boundaries: <50 -> 0, 50 -> 1, 99 -> 1, 100 -> 2, 250M+ -> 5M cap, bond exempt
+        self.assertEqual(ge_tax(0), 0)
+        self.assertEqual(ge_tax(49), 0)
+        self.assertEqual(ge_tax(50), 1)
+        self.assertEqual(ge_tax(99), 1)
+        self.assertEqual(ge_tax(100), 2)
+        self.assertEqual(ge_tax(249_999_999), 4_999_999)
+        self.assertEqual(ge_tax(250_000_000), 5_000_000)
+        self.assertEqual(ge_tax(2_000_000_000), 5_000_000)
+        self.assertEqual(ge_tax(15_000_000, item_id=13190), 0)
+
+        # Non-decreasing net proceeds across boundary transitions
+        prev_net = -1
+        for price in (0, 1, 49, 50, 51, 99, 100, 101, 249_999_999, 250_000_000, 250_000_001):
+            net = price - ge_tax(price)
+            self.assertGreaterEqual(net, prev_net)
+            prev_net = net
+
+        # Margin & ROI: normal, inverted spread, missing side, zero low, null limit
+        m = margin_metrics(162_300, 157_430, 70, 11840)
+        self.assertEqual(m["tax"], 3246)
+        self.assertEqual(m["margin"], 162_300 - 157_430 - 3246)
+        self.assertEqual(m["max_profit"], m["margin"] * 70)
+        self.assertFalse(m["tax_exempt"])
+        self.assertFalse(m["tax_capped"])
+
+        inv = margin_metrics(1000, 1100, 10, 4151)
+        self.assertEqual(inv["margin"], -120)
+        self.assertLess(inv["roi_pct"], 0)
+        self.assertEqual(inv["max_profit"], -1200)
+
+        missing = margin_metrics(3_200_000, None, 8, 12926)
+        self.assertEqual(missing["tax"], 64_000)
+        self.assertIsNone(missing["margin"])
+        self.assertIsNone(missing["roi_pct"])
+        self.assertIsNone(missing["max_profit"])
+
+        zero_low = margin_metrics(100, 0, 10)
+        self.assertIsNone(zero_low["margin"])
+        self.assertIsNone(zero_low["roi_pct"])
+
+        no_limit = margin_metrics(1000, 900, None)
+        self.assertEqual(no_limit["margin"], 80)
+        self.assertIsNone(no_limit["max_profit"])
+
+        # Offline catalogue attaches buy_limit and metrics
+        by_id = {i["id"]: i for i in catalogue()["items"]}
+        self.assertEqual(by_id[11840]["buy_limit"], 70)
+        self.assertEqual(by_id[554]["metrics"]["tax"], 0)
+        self.assertIsNone(by_id[12926]["metrics"]["margin"])
 
 
 class PinTests(unittest.TestCase):
