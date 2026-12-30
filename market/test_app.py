@@ -416,3 +416,28 @@ class RouteTests(unittest.TestCase):
             )
             self.assertEqual(ev["item_ids"], [4151, 11840])
             mock_known.assert_called_once()
+
+    def test_add_alert_uses_single_item_lookup_in_live_mode(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(app, "DATABASE", Path(folder) / "market.sqlite3"),
+            patch.object(app, "OFFLINE", False),
+            patch.object(app.wiki, "known_item_ids", return_value={11840}),
+            patch.object(
+                app.wiki,
+                "load_live_item",
+                return_value={
+                    "id": 11840,
+                    "name": "Dragon boots",
+                    "high": {"gp": 162300, "status": "Recent"},
+                    "low": {"gp": 157430, "status": "Stale"},
+                },
+            ) as mock_item,
+            patch.object(app.wiki, "load_live_catalogue") as mock_catalogue,
+        ):
+            res = app.add_alert(
+                app.AlertCreate(item_id=11840, side="high", direction="above", threshold_gp=160000)
+            )
+            self.assertTrue(res["triggered"])
+            mock_item.assert_called_once_with(app.DATABASE, 11840)
+            mock_catalogue.assert_not_called()

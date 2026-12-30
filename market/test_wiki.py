@@ -301,6 +301,9 @@ class RefreshLifecycleTests(unittest.TestCase):
             upgraded = wiki.load_live_catalogue(db_path, now=170)
             self.assertEqual(upgraded["items"][0]["buy_limit"], 70)
             self.assertEqual(upgraded["items"][0]["metrics"]["tax"], 3246)
+            single = wiki.load_live_item(db_path, 11840, now=170)
+            self.assertEqual(single, upgraded["items"][0])
+            self.assertIsNone(wiki.load_live_item(db_path, 999999, now=170))
 
 
 class HistoryTests(unittest.TestCase):
