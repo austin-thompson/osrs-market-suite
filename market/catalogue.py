@@ -20,6 +20,27 @@ ITEMS: dict[int, tuple[str, int | None, int | None, int | None, int | None]] = {
     554: ("Fire rune", 5, NOW - 40, 4, NOW - 60),
     12926: ("Toxic blowpipe", 3200000, NOW - 600, None, None),
 }
+# Simulated 24h averages and volumes: avg high, high vol, avg low, low vol.
+DAILY_24H: dict[int, tuple[int | None, int | None, int | None, int | None]] = {
+    4151: (1510000, 420, 1470000, 380),
+    11840: (165000, 850, 159000, 710),
+    560: (185, 1250000, 180, 1100000),
+    385: (900, 50000, 870, 45000),
+    11802: (11200000, 35, 11150000, 28),
+    1515: (264, 0, 258, 0),
+    12926: (3150000, 110, None, None),
+}
+
+
+def connect_db(path: Path, *, writable: bool = False) -> sqlite3.Connection:
+    if writable:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=5.0)
+    db.execute("PRAGMA busy_timeout = 5000")
+    db.execute("PRAGMA foreign_keys = ON")
+    if writable:
+        db.execute("PRAGMA journal_mode = WAL")
+    return db
 
 
 def quote(price: int | None, traded: int | None, now: int, threshold: int) -> dict[str, Any]:
@@ -34,29 +55,85 @@ def quote(price: int | None, traded: int | None, now: int, threshold: int) -> di
     return dict(gp=price, traded=traded, seconds=age, status=status)
 
 
-def catalogue() -> dict[str, Any]:
+def daily_metrics(
+    high: dict[str, Any],
+    low: dict[str, Any],
+    avg_high: int | None,
+    high_vol: int | None,
+    avg_low: int | None,
+    low_vol: int | None,
+) -> dict[str, Any]:
+    volume = None if high_vol is None and low_vol is None else (high_vol or 0) + (low_vol or 0)
+    high_ok = (
+        high["status"] == "Recent"
+        and high["gp"] is not None
+        and high["gp"] > 0
+        and avg_high is not None
+        and avg_high > 0
+    )
+    low_ok = (
+        low["status"] == "Recent"
+        and low["gp"] is not None
+        and low["gp"] > 0
+        and avg_low is not None
+        and avg_low > 0
+    )
+    change_pct: float | None = None
+    basis: str | None = None
+    if high_ok and low_ok:
+        assert avg_high is not None and avg_low is not None
+        latest_mid = (high["gp"] + low["gp"]) / 2
+        avg_mid = (avg_high + avg_low) / 2
+        change_pct = round(((latest_mid - avg_mid) / avg_mid) * 100, 2)
+        basis = "mid"
+    elif high_ok:
+        assert avg_high is not None
+        change_pct = round(((high["gp"] - avg_high) / avg_high) * 100, 2)
+        basis = "high"
+    elif low_ok:
+        assert avg_low is not None
+        change_pct = round(((low["gp"] - avg_low) / avg_low) * 100, 2)
+        basis = "low"
     return dict(
-        source="Simulated",
-        collected=COLLECTED,
-        now=NOW,
-        threshold=STALE_AFTER,
-        items=[
+        volume=volume,
+        high_volume=high_vol,
+        low_volume=low_vol,
+        avg_high=avg_high,
+        avg_low=avg_low,
+        change_pct=change_pct,
+        basis=basis,
+    )
+
+
+def catalogue() -> dict[str, Any]:
+    items = []
+    for key, (name, high, ht, low, lt) in ITEMS.items():
+        high_q = quote(high, ht, NOW, STALE_AFTER)
+        low_q = quote(low, lt, NOW, STALE_AFTER)
+        avg_h, vol_h, avg_l, vol_l = DAILY_24H.get(key, (None, None, None, None))
+        items.append(
             dict(
                 id=key,
                 name=name,
-                high=quote(high, ht, NOW, STALE_AFTER),
-                low=quote(low, lt, NOW, STALE_AFTER),
+                high=high_q,
+                low=low_q,
+                daily=daily_metrics(high_q, low_q, avg_h, vol_h, avg_l, vol_l),
             )
-            for key, (name, high, ht, low, lt) in ITEMS.items()
-        ],
+        )
+    return dict(
+        source="Simulated",
+        collected=COLLECTED,
+        daily_collected=COLLECTED,
+        now=NOW,
+        threshold=STALE_AFTER,
+        items=items,
     )
 
 
 def pins(path: Path, item_id: int | None = None, pinned: bool = False) -> list[int]:
     if item_id is None and not path.exists():
         return []
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as db, db:
+    with closing(connect_db(path, writable=True)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS pins (item_id INTEGER PRIMARY KEY)")
         if item_id is not None:
             sql = (

@@ -86,6 +86,33 @@ class ParserTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             wiki.parse_latest({"data": []})
 
+    def test_parse_24h(self):
+        payload = {
+            "data": {
+                "4151": {
+                    "avgHighPrice": 1510000,
+                    "highPriceVolume": 420,
+                    "avgLowPrice": 1470000,
+                    "lowPriceVolume": 0,
+                },
+                "12926": {
+                    "avgHighPrice": 3150000,
+                    "highPriceVolume": None,
+                    "avgLowPrice": None,
+                    "lowPriceVolume": False,
+                },
+                "bad": {"avgHighPrice": 100},
+            }
+        }
+        parsed = wiki.parse_24h(payload)
+        self.assertEqual(parsed[4151], (1510000, 420, 1470000, 0))
+        self.assertEqual(parsed[12926], (3150000, None, None, None))
+        self.assertNotIn("bad", parsed)
+        with self.assertRaises(ValueError):
+            wiki.parse_24h([])
+        with self.assertRaisesRegex(ValueError, "schema"):
+            wiki.parse_24h({"data": {}, "schema": 2})
+
 
 class RefreshLifecycleTests(unittest.TestCase):
     def test_cold_start_offline_and_recovery_preserves_pins(self):
@@ -142,18 +169,34 @@ class RefreshLifecycleTests(unittest.TestCase):
                             }
                         }
                     )
+                if req.full_url.endswith("/24h"):
+                    return FakeResponse(
+                        {
+                            "data": {
+                                "11840": {
+                                    "avgHighPrice": 160000,
+                                    "highPriceVolume": 500,
+                                    "avgLowPrice": 155000,
+                                    "lowPriceVolume": 300,
+                                }
+                            }
+                        }
+                    )
                 raise AssertionError(f"Unexpected URL: {req.full_url}")
 
             res = wiki.refresh(db_path, now_fn=lambda: 1800000100, opener=ok_opener)
             self.assertTrue(res["ok"])
             self.assertTrue(res["refreshed_mapping"])
+            self.assertTrue(res["refreshed_daily"])
+            self.assertIsNone(res["daily_error"])
             self.assertEqual(res["updated_quotes"], 2)
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 3)
 
             # Pin an item and verify cached quotes & distinct ages
             pins(db_path, 11840, True)
             cat = wiki.load_live_catalogue(db_path, now=1800000200, threshold=900)
             self.assertEqual(cat["collected"], 1800000100)
+            self.assertEqual(cat["daily_collected"], 1800000100)
             self.assertIsNone(cat["last_error"])
             boots = next(i for i in cat["items"] if i["id"] == 11840)
             self.assertEqual(boots["collected"], 1800000100)
@@ -161,23 +204,48 @@ class RefreshLifecycleTests(unittest.TestCase):
             self.assertEqual(boots["high"]["status"], "Recent")
             self.assertEqual(boots["low"]["seconds"], 2200)
             self.assertEqual(boots["low"]["status"], "Stale")
+            self.assertEqual(boots["daily"]["volume"], 800)
+            self.assertEqual(boots["daily"]["basis"], "high")
             pipe = next(i for i in cat["items"] if i["id"] == 12926)
             self.assertEqual(pipe["high"]["status"], "Age unknown")
             self.assertEqual(pipe["low"]["status"], "Unavailable")
+            self.assertIsNone(pipe["daily"]["volume"])
 
-            # Subsequent refresh within mapping TTL skips /mapping
+            # Subsequent refresh within mapping & daily TTL skips /mapping and /24h
             calls.clear()
             res2 = wiki.refresh(db_path, now_fn=lambda: 1800000200, opener=ok_opener)
             self.assertTrue(res2["ok"])
             self.assertFalse(res2["refreshed_mapping"])
+            self.assertFalse(res2["refreshed_daily"])
             self.assertEqual(len(calls), 1)
             self.assertTrue(calls[0].endswith("/latest"))
+
+            # /24h failure does not fail /latest and preserves cached daily_24h
+            def fail_daily_opener(req, timeout=15):
+                if req.full_url.endswith("/24h"):
+                    raise TimeoutError("24h down")
+                return ok_opener(req, timeout=timeout)
+
+            res_daily_fail = wiki.refresh(
+                db_path,
+                force_daily=True,
+                now_fn=lambda: 1800000250,
+                opener=fail_daily_opener,
+            )
+            self.assertTrue(res_daily_fail["ok"])
+            self.assertFalse(res_daily_fail["refreshed_daily"])
+            self.assertIn("Timed out", res_daily_fail["daily_error"])
+            after_daily_fail = wiki.load_live_catalogue(db_path, now=1800000260, threshold=900)
+            self.assertEqual(after_daily_fail["collected"], 1800000250)
+            self.assertEqual(after_daily_fail["daily_collected"], 1800000100)
+            boots_df = next(i for i in after_daily_fail["items"] if i["id"] == 11840)
+            self.assertEqual(boots_df["daily"]["volume"], 800)
 
             # Failed refresh preserves previous quotes, last_collected and pins
             res3 = wiki.refresh(db_path, now_fn=lambda: 1800000300, opener=fail_opener)
             self.assertFalse(res3["ok"])
             after_fail = wiki.load_live_catalogue(db_path, now=1800000350, threshold=900)
-            self.assertEqual(after_fail["collected"], 1800000200)
+            self.assertEqual(after_fail["collected"], 1800000250)
             self.assertEqual(after_fail["last_attempt"], 1800000300)
             self.assertIn("Timed out", after_fail["last_error"])
             self.assertEqual(pins(db_path), [11840])
@@ -189,6 +257,31 @@ class RefreshLifecycleTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as raised:
                 app.refresh_now()
             self.assertEqual(raised.exception.status_code, 409)
+
+    def test_legacy_db_without_daily_table_loads_cleanly(self):
+        import sqlite3
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "legacy.sqlite3"
+            with closing(sqlite3.connect(db_path)) as db, db:
+                db.execute(
+                    "CREATE TABLE items (item_id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                    "updated_at INTEGER NOT NULL)"
+                )
+                db.execute("INSERT INTO items VALUES (11840, 'Dragon boots', 100)")
+                db.execute(
+                    "CREATE TABLE quotes (item_id INTEGER PRIMARY KEY, source TEXT NOT NULL, "
+                    "high_gp INTEGER, high_time INTEGER, low_gp INTEGER, low_time INTEGER, "
+                    "collected_at INTEGER NOT NULL)"
+                )
+                db.execute(
+                    "INSERT INTO quotes VALUES (11840, 'OSRS Wiki', 160000, 100, 155000, 100, 100)"
+                )
+            cat = wiki.load_live_catalogue(db_path, now=150)
+            self.assertEqual(len(cat["items"]), 1)
+            self.assertIsNone(cat["items"][0]["daily"]["volume"])
+            self.assertIsNone(cat["items"][0]["daily"]["change_pct"])
 
 
 class HistoryTests(unittest.TestCase):

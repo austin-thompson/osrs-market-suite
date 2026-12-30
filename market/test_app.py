@@ -65,6 +65,17 @@ def _start_mock_wiki(state: _MockWikiState):
                         }
                     }
                 }
+            elif self.path.endswith("/24h"):
+                payload = {
+                    "data": {
+                        "11840": {
+                            "avgHighPrice": 160000,
+                            "highPriceVolume": 400,
+                            "avgLowPrice": 155000,
+                            "lowPriceVolume": 200,
+                        }
+                    }
+                }
             elif "/timeseries" in self.path:
                 payload = {
                     "data": [
@@ -195,6 +206,8 @@ class StartupTests(unittest.TestCase):
                     self.assertEqual(cat["mode"], "live")
                     self.assertEqual(len(cat["items"]), 1)
                     self.assertEqual(cat["items"][0]["id"], 11840)
+                    self.assertEqual(cat["items"][0]["daily"]["volume"], 600)
+                    self.assertEqual(cat["items"][0]["daily"]["basis"], "high")
                     self.assertTrue(
                         any(ua.startswith("osrs-market-suite/") for ua in state.user_agents)
                     )

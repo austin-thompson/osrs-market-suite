@@ -18,9 +18,16 @@ const prevPage = byId("prev-page");
 const nextPage = byId("next-page");
 const pageInfo = byId("page-info");
 const SVG_NS = "http://www.w3.org/2000/svg";
-const SORT_LABELS = {name: "Item", high: "High · GP", low: "Low · GP"};
+const SORT_COLUMNS = {
+  name: {label: "Item", text: true, value: item => item.name},
+  high: {label: "High · GP", value: item => item.high.gp},
+  low: {label: "Low · GP", value: item => item.low.gp},
+  volume: {label: "24h Vol", value: item => item.daily ? item.daily.volume : null},
+  change: {label: "vs 24h Avg", value: item => item.daily ? item.daily.change_pct : null},
+};
 const gp = side => side.gp === null ? "Unavailable" : side.gp.toLocaleString("en-US") + " GP";
 const gpShort = value => value === null || value === undefined ? "—" : value.toLocaleString("en-US");
+const pctShort = value => value === null || value === undefined ? "—" : (value > 0 ? "+" : "") + value.toFixed(1) + "%";
 const utc = seconds => new Date(seconds * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
 const utcShort = seconds => new Date(seconds * 1000).toISOString().slice(5, 16).replace("T", " ") + " UTC";
 
@@ -59,26 +66,28 @@ function svgEl(tag, attrs = {}, text = null) {
 }
 
 function compareItems(a, b) {
-  if (!sortKey || !sortDir) return 0;
-  const va = sortKey === "name" ? a.name : a[sortKey].gp;
-  const vb = sortKey === "name" ? b.name : b[sortKey].gp;
+  const col = sortKey ? SORT_COLUMNS[sortKey] : null;
+  if (!col || !sortDir) return 0;
+  const va = col.value(a);
+  const vb = col.value(b);
   const aMissing = va === null || va === undefined;
   const bMissing = vb === null || vb === undefined;
   if (aMissing && bMissing) return a.id - b.id;
   if (aMissing) return 1;
   if (bMissing) return -1;
-  const cmp = sortKey === "name" ?
+  const cmp = col.text ?
     va.localeCompare(vb, "en-US", {sensitivity: "base"}) :
     va - vb;
   return cmp !== 0 ? sortDir * cmp : a.id - b.id;
 }
 
 function updateSortButtons() {
-  for (const key of Object.keys(SORT_LABELS)) {
+  for (const [key, col] of Object.entries(SORT_COLUMNS)) {
     const button = byId("sort-" + key);
+    if (!button) continue;
     const active = sortKey === key && sortDir !== 0;
     const arrow = !active ? "↕" : sortDir > 0 ? "↑" : "↓";
-    button.textContent = SORT_LABELS[key] + " " + arrow;
+    button.textContent = col.label + " " + arrow;
     button.parentElement.setAttribute(
       "aria-sort",
       !active ? "none" : sortDir > 0 ? "ascending" : "descending"
@@ -249,6 +258,22 @@ function select(item, forceHistory = false) {
     quotes.append(element("span", side.status + (age === null ? "" : " · " + formatAge(age) + " ago"), side.status));
     if (age !== null) quotes.append(element("small", utc(side.traded)));
   }
+  const daily = item.daily;
+  if (daily) {
+    const volLine = element("div", "24h Volume", "line");
+    volLine.append(element("b", daily.volume === null ? "Unavailable" : daily.volume.toLocaleString("en-US")));
+    quotes.append(volLine);
+    if (daily.volume !== null) {
+      quotes.append(element("small", "High " + gpShort(daily.high_volume) + " · Low " + gpShort(daily.low_volume)));
+    }
+    const moveLine = element("div", "vs 24h Avg", "line");
+    const moveClass = daily.change_pct === null ? "" : daily.change_pct > 0 ? "pos" : daily.change_pct < 0 ? "neg" : "";
+    moveLine.append(element("b", pctShort(daily.change_pct), moveClass));
+    quotes.append(moveLine);
+    const basisLabels = {mid: "Latest mid vs 24h avg", high: "High side only", low: "Low side only"};
+    const avgSummary = "24h avg high " + gpShort(daily.avg_high) + " · low " + gpShort(daily.avg_low);
+    quotes.append(element("small", daily.basis ? basisLabels[daily.basis] + " · " + avgSummary : avgSummary));
+  }
   if (forceHistory || prevId !== item.id || loadedHistoryKey !== item.id + ":" + interval) {
     loadHistory(item.id, forceHistory);
   }
@@ -314,7 +339,11 @@ function render() {
 
     const highCell = element("td", gpShort(item.high.gp));
     const lowCell = element("td", gpShort(item.low.gp));
-    row.append(pinCell, nameCell, highCell, lowCell);
+    const volCell = element("td", gpShort(item.daily ? item.daily.volume : null));
+    const chg = item.daily ? item.daily.change_pct : null;
+    const chgClass = chg === null ? "" : chg > 0 ? "pos" : chg < 0 ? "neg" : "";
+    const chgCell = element("td", pctShort(chg), chgClass);
+    row.append(pinCell, nameCell, highCell, lowCell, volCell, chgCell);
     rows.append(row);
   }
   const suffix = matches.length > visible.length ?
@@ -394,8 +423,10 @@ async function start() {
       render();
     };
   }
-  for (const key of Object.keys(SORT_LABELS)) {
-    byId("sort-" + key).onclick = () => {
+  for (const key of Object.keys(SORT_COLUMNS)) {
+    const button = byId("sort-" + key);
+    if (!button) continue;
+    button.onclick = () => {
       if (sortKey !== key) { sortKey = key; sortDir = 1; }
       else if (sortDir === 1) sortDir = -1;
       else { sortKey = null; sortDir = 0; }

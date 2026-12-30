@@ -6,7 +6,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 import app
-from catalogue import catalogue, pins, quote
+from catalogue import catalogue, daily_metrics, pins, quote
 
 
 class QuoteTests(unittest.TestCase):
@@ -24,6 +24,46 @@ class QuoteTests(unittest.TestCase):
             self.assertEqual(side["status"], "Age unknown")
             self.assertIsNone(side["seconds"])
             self.assertEqual(side["gp"], 5)
+
+    def test_daily_metrics_and_offline_fixtures(self):
+        recent_hi = quote(110, 100, 120, 900)
+        recent_lo = quote(90, 100, 120, 900)
+        stale_lo = quote(90, 100, 2000, 900)
+        unknown_hi = quote(110, None, 120, 900)
+        missing = quote(None, None, 120, 900)
+
+        # Both recent -> mid basis
+        mid = daily_metrics(recent_hi, recent_lo, 100, 10, 100, 5)
+        self.assertEqual(mid["volume"], 15)
+        self.assertEqual(mid["change_pct"], 0.0)
+        self.assertEqual(mid["basis"], "mid")
+
+        # High recent, low stale -> high basis only
+        hi_only = daily_metrics(recent_hi, stale_lo, 100, 0, 90, 0)
+        self.assertEqual(hi_only["volume"], 0)
+        self.assertEqual(hi_only["change_pct"], 10.0)
+        self.assertEqual(hi_only["basis"], "high")
+
+        # High age unknown, low recent -> low basis only
+        lo_only = daily_metrics(unknown_hi, recent_lo, 100, None, 100, 4)
+        self.assertEqual(lo_only["volume"], 4)
+        self.assertEqual(lo_only["change_pct"], -10.0)
+        self.assertEqual(lo_only["basis"], "low")
+
+        # Guard zero average and missing sides
+        none_m = daily_metrics(missing, stale_lo, 0, None, 0, None)
+        self.assertIsNone(none_m["volume"])
+        self.assertIsNone(none_m["change_pct"])
+        self.assertIsNone(none_m["basis"])
+
+        # Offline fixtures cover 0 volume (Yew logs) and missing 24h (Fire rune)
+        cat = catalogue()
+        self.assertIsNotNone(cat["daily_collected"])
+        by_id = {i["id"]: i for i in cat["items"]}
+        self.assertEqual(by_id[1515]["daily"]["volume"], 0)
+        self.assertIsNone(by_id[554]["daily"]["volume"])
+        self.assertEqual(by_id[11840]["daily"]["basis"], "high")
+        self.assertEqual(by_id[385]["daily"]["basis"], "low")
 
 
 class PinTests(unittest.TestCase):
