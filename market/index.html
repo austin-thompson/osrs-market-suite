@@ -38,7 +38,14 @@ aside,#empty{padding:20px}
 .line{margin:14px 0 4px;border-top:1px solid #37474f;padding-top:12px}
 b{font-variant-numeric:tabular-nums}
 .line b{font-size:20px}
-.Recent,.pos{color:#89dbc1}.Stale,.neg,#error,#history-error{color:#ffbf80}
+.Recent,.pos,.Triggered{color:#89dbc1}.Stale,.neg,.Paused,#error,#history-error{color:#ffbf80}
+.alerts-box{margin-top:16px;border-top:1px solid #37474f;padding-top:12px}
+.alert-form{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.alert-form input{min-width:110px;padding:6px 8px}
+.alert-form button{padding:6px 10px;font-size:13px}
+.alert-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #243339;font-size:13px}
+.alert-row button{padding:3px 8px;font-size:12px}
+.badge{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:#304449;color:#ffcf78;font-size:11px;vertical-align:middle}
 .history-box{margin-top:18px;border-top:1px solid #37474f;padding-top:14px}
 .intervals{margin:10px 0;flex-wrap:wrap}
 .intervals button{padding:5px 10px;font-size:13px}
@@ -103,6 +110,22 @@ footer{margin-top:22px;display:flex;flex-direction:column;gap:4px}
 <aside id="detail" hidden aria-live="polite">
 <small id="number"></small><h2 id="name"></h2>
 <div id="quotes"></div>
+<div class="alerts-box">
+<h3>Price alerts</h3>
+<form id="alert-form" class="alert-form">
+<select id="alert-side" aria-label="Alert side">
+<option value="high">High</option>
+<option value="low">Low</option>
+</select>
+<select id="alert-dir" aria-label="Alert direction">
+<option value="above">≥</option>
+<option value="below">≤</option>
+</select>
+<input id="alert-gp" type="number" min="1" step="1" placeholder="GP threshold" aria-label="GP threshold" required>
+<button type="submit">Add alert</button>
+</form>
+<div id="alert-list"></div>
+</div>
 <div class="history-box">
 <div class="range">
 <h3>History (averages)</h3>

@@ -15,7 +15,7 @@ def violations(text):
         else:
             continue
         for module in modules:
-            if set(module.split(".")) & {"app", "wiki", "fastapi"}:
+            if set(module.split(".")) & {"app", "wiki", "store", "fastapi"}:
                 yield f"imports:market/catalogue.py:{module}", node.lineno
 
 

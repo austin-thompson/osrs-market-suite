@@ -1,18 +1,21 @@
 import argparse
 import sqlite3
 import threading
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+import store
 import wiki
-from catalogue import ITEMS, catalogue, pins, simulated_history
+from catalogue import ITEMS, catalogue, evaluate_alert, pins, simulated_history
 
 DATABASE = Path.home() / ".osrs-market" / "market.sqlite3"
 OFFLINE = False
@@ -125,6 +128,66 @@ def change(item_id: int, request: Request) -> list[int]:
     if (pinned or item_id not in watchlist()) and not _is_known(item_id):
         raise HTTPException(404, "Unknown item")
     return watchlist(item_id, pinned)
+
+
+class AlertCreate(BaseModel):
+    item_id: int
+    side: Literal["high", "low"]
+    direction: Literal["above", "below"]
+    threshold_gp: int
+
+
+def _current_items_by_id() -> dict[int, dict[str, Any]]:
+    snap = catalogue() if OFFLINE else wiki.load_live_catalogue(DATABASE)
+    return {item["id"]: item for item in snap["items"]}
+
+
+@app.get("/alerts")
+def get_alerts() -> dict[str, Any]:
+    try:
+        saved_alerts = store.list_alerts(DATABASE)
+        items_by_id = _current_items_by_id()
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Alert storage unavailable") from exc
+    evaluated = [evaluate_alert(alert, items_by_id.get(alert["item_id"])) for alert in saved_alerts]
+    return {
+        "alerts": evaluated,
+        "triggered_count": sum(1 for a in evaluated if a["triggered"]),
+    }
+
+
+@app.post("/alerts", status_code=201)
+def add_alert(body: AlertCreate) -> dict[str, Any]:
+    if not 0 < body.threshold_gp < 2**63:
+        raise HTTPException(400, "threshold_gp must be a positive integer")
+    if not _is_known(body.item_id):
+        raise HTTPException(404, "Unknown item")
+    try:
+        created = store.create_alert(
+            DATABASE,
+            body.item_id,
+            body.side,
+            body.direction,
+            body.threshold_gp,
+            int(time.time()),
+        )
+        items_by_id = _current_items_by_id()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Alert storage unavailable") from exc
+    return evaluate_alert(created, items_by_id.get(body.item_id))
+
+
+@app.delete("/alerts/{alert_id}")
+def remove_alert(alert_id: int) -> dict[str, int]:
+    try:
+        deleted = store.delete_alert(DATABASE, alert_id)
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Alert storage unavailable") from exc
+    if not deleted:
+        raise HTTPException(404, "Alert not found")
+    return {"deleted": alert_id}
 
 
 @app.get("/")
