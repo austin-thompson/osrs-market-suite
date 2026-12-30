@@ -1,8 +1,10 @@
 import argparse
 import sqlite3
 import threading
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -18,7 +20,7 @@ WIKI_BASE_URL = wiki.BASE_URL
 REFRESH_INTERVAL = wiki.REFRESH_INTERVAL
 
 
-def _refresh_once():
+def _refresh_once() -> dict[str, Any]:
     return wiki.refresh(DATABASE, base_url=WIKI_BASE_URL)
 
 
@@ -28,10 +30,14 @@ def _refresh_loop(stop: threading.Event) -> None:
         stop.wait(REFRESH_INTERVAL)
 
 
+def _is_known(item_id: int) -> bool:
+    return item_id in (ITEMS if OFFLINE else wiki.known_item_ids(DATABASE))
+
+
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     stop = threading.Event()
-    worker = None
+    worker: threading.Thread | None = None
     if not OFFLINE:
         worker = threading.Thread(target=_refresh_loop, args=(stop,), daemon=True)
         worker.start()
@@ -48,12 +54,12 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 
 
 @app.get("/market.js")
-def script():
+def script() -> FileResponse:
     return FileResponse(Path(__file__).with_name("market.js"), media_type="text/javascript")
 
 
 @app.get("/catalogue")
-def snapshot():
+def snapshot() -> dict[str, Any]:
     if OFFLINE:
         return dict(catalogue(), mode="offline", last_error=None, last_attempt=None)
     try:
@@ -63,11 +69,10 @@ def snapshot():
 
 
 @app.post("/refresh")
-def refresh_now():
+def refresh_now() -> dict[str, Any]:
     if OFFLINE:
         raise HTTPException(409, "Refresh is disabled in offline simulated mode")
-    result = _refresh_once()
-    return result
+    return _refresh_once()
 
 
 @app.get("/items/{item_id}/history")
@@ -77,13 +82,12 @@ def item_history(
     start: int | None = None,
     end: int | None = None,
     refresh: bool = False,
-):
+) -> dict[str, Any]:
     if interval not in wiki.VALID_INTERVALS:
         raise HTTPException(400, f"Invalid interval; choose from {', '.join(wiki.VALID_INTERVALS)}")
     if start is not None and end is not None and start > end:
         raise HTTPException(400, "start must be <= end")
-    valid = item_id in ITEMS if OFFLINE else item_id in wiki.known_item_ids(DATABASE)
-    if not valid:
+    if not _is_known(item_id):
         raise HTTPException(404, "Unknown item")
     if OFFLINE:
         return simulated_history(item_id, interval, start=start, end=end)
@@ -101,7 +105,7 @@ def item_history(
         raise HTTPException(503, "History storage unavailable") from exc
 
 
-def watchlist(item_id=None, pinned=False):
+def watchlist(item_id: int | None = None, pinned: bool = False) -> list[int]:
     try:
         return pins(DATABASE, item_id, pinned)
     except (sqlite3.Error, OSError) as exc:
@@ -109,24 +113,18 @@ def watchlist(item_id=None, pinned=False):
 
 
 @app.get("/pins")
-def saved():
+def saved() -> list[int]:
     return watchlist()
 
 
 @app.put("/pins/{item_id}")
 @app.delete("/pins/{item_id}")
-def change(item_id: int, request: Request):
-    if request.method == "PUT":
-        valid = item_id in ITEMS if OFFLINE else item_id in wiki.known_item_ids(DATABASE)
-        if not valid:
-            raise HTTPException(404, "Unknown item")
-    else:
-        existing = watchlist()
-        if item_id not in existing:
-            known = item_id in ITEMS if OFFLINE else item_id in wiki.known_item_ids(DATABASE)
-            if not known:
-                raise HTTPException(404, "Unknown item")
-    return watchlist(item_id, request.method == "PUT")
+def change(item_id: int, request: Request) -> list[int]:
+    pinned = request.method == "PUT"
+    # Unpinning an already-saved id stays allowed even if it left the catalogue.
+    if (pinned or item_id not in watchlist()) and not _is_known(item_id):
+        raise HTTPException(404, "Unknown item")
+    return watchlist(item_id, pinned)
 
 
 @app.get("/")
