@@ -14,7 +14,7 @@ The original simulated chart and sorting demo is available with `git show 00a180
 | M3 · Complete MVP | Historical price and volume charts, sortable market table | Repeated buckets do not inflate volume, overlapping ranges agree, missing values sort last and selecting a row opens the right history |
 | M4 · Post-MVP utility | 24h volume & `vs 24h Avg`, local price alerts, manual Jagex event markers, buy limits & post-tax margins | Stale/unknown quotes suppress alerts, official URLs are allowlisted, GE tax rules are isolated and tested, and table views stay compact |
 
-**Later**. After a week of routine use, review whether Market replaces everyday price checks. Prioritize the biggest remaining friction. Candidate additions include verified margins, buy limits, official news links, alerts and event markers.
+**Later**. After a week of routine use, review whether Market replaces everyday price checks and prioritize the biggest remaining friction before adding new features or starting a second suite tool.
 
 ## Suite roadmap
 

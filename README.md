@@ -27,10 +27,12 @@ has no low quote. These examples do not represent current prices.
 
 From `market/`, run `.venv\Scripts\python -m app`. Market starts from the local cache
 in `~/.osrs-market/market.sqlite3` when present. While open, it refreshes `/mapping`
-(cached 24 hours) and `/latest` (every 60 seconds) in the background and sends a
-descriptive `User-Agent` header. Select a row for cached historical average prices
-and volumes (`5m`, `1h`, `6h`, `24h`). Sort columns with missing values last or change
-the page size (`10`, `25`, `50`, `100`, `250` per page, default `10`).
+(cached 24 hours), `/24h` (cached 1 hour) and `/latest` (every 60 seconds) in the
+background and sends a descriptive `User-Agent` header. Switch between Activity
+(`24h Vol`, `vs 24h Avg`) and Margins (`Margin`, `ROI %`) views, select a row for
+cached historical average prices and volumes (`5m`, `1h`, `6h`, `24h`), manage local
+price alerts and official Jagex/Wiki event markers, sort columns with missing values
+last or change the page size (`10`, `25`, `50`, `100`, `250` per page, default `10`).
 
 Price data in live mode is provided by the [OSRS Wiki Real-time Prices API](https://prices.runescape.wiki/).
 This is a fan-made tool and is not affiliated with Jagex Ltd.

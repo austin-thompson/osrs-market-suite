@@ -9,8 +9,14 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
+
+from fastapi import HTTPException
+
+import app
 
 MARKET = Path(__file__).resolve().parent
 
@@ -262,3 +268,151 @@ class StartupTests(unittest.TestCase):
         finally:
             mock_server.shutdown()
             mock_server.server_close()
+
+
+class RouteTests(unittest.TestCase):
+    def test_storage_error(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "DATABASE", Path(folder)):
+            with self.assertRaises(HTTPException) as raised:
+                app.watchlist(11840, True)
+            self.assertEqual(raised.exception.status_code, 503)
+
+    def test_offline_refresh_endpoint_rejected(self):
+        with patch.object(app, "OFFLINE", True):
+            with self.assertRaises(HTTPException) as raised:
+                app.refresh_now()
+            self.assertEqual(raised.exception.status_code, 409)
+
+    def test_app_alert_routes_offline(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(app, "DATABASE", Path(folder) / "market.sqlite3"),
+            patch.object(app, "OFFLINE", True),
+        ):
+            # Dragon boots high=162300 (Recent), low=157430 (Stale)
+            hi = app.add_alert(
+                app.AlertCreate(item_id=11840, side="high", direction="above", threshold_gp=160000)
+            )
+            self.assertTrue(hi["triggered"])
+            self.assertEqual(hi["status"], "Triggered")
+
+            lo = app.add_alert(
+                app.AlertCreate(item_id=11840, side="low", direction="below", threshold_gp=200000)
+            )
+            self.assertFalse(lo["triggered"])
+            self.assertEqual(lo["status"], "Paused")
+            self.assertEqual(lo["reason"], "Stale")
+
+            res = app.get_alerts()
+            self.assertEqual(len(res["alerts"]), 2)
+            self.assertEqual(res["triggered_count"], 1)
+
+            with self.assertRaises(HTTPException) as unknown:
+                app.add_alert(
+                    app.AlertCreate(item_id=999999, side="high", direction="above", threshold_gp=10)
+                )
+            self.assertEqual(unknown.exception.status_code, 404)
+
+            with self.assertRaises(HTTPException) as bad_gp:
+                app.add_alert(
+                    app.AlertCreate(item_id=11840, side="high", direction="above", threshold_gp=0)
+                )
+            self.assertEqual(bad_gp.exception.status_code, 400)
+
+            self.assertEqual(app.remove_alert(hi["id"]), {"deleted": hi["id"]})
+            with self.assertRaises(HTTPException) as missing:
+                app.remove_alert(hi["id"])
+            self.assertEqual(missing.exception.status_code, 404)
+
+    def test_app_event_routes_offline(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(app, "DATABASE", Path(folder) / "market.sqlite3"),
+            patch.object(app, "OFFLINE", True),
+        ):
+            ev = app.add_event(
+                app.EventCreate(
+                    title="Poll 82",
+                    source_url="https://secure.runescape.com/m=news/poll-82",
+                    stage="poll",
+                    published_at=1800000000,
+                    item_ids=[11840],
+                )
+            )
+            listed = app.item_events(11840)
+            self.assertEqual(len(listed["events"]), 1)
+            self.assertEqual(listed["events"][0]["title"], "Poll 82")
+
+            with self.assertRaises(HTTPException) as bad_url:
+                app.add_event(
+                    app.EventCreate(
+                        title="Bad",
+                        source_url="https://evil.example/post",
+                        stage="poll",
+                        published_at=1800000000,
+                        item_ids=[11840],
+                    )
+                )
+            self.assertEqual(bad_url.exception.status_code, 400)
+
+            with self.assertRaises(HTTPException) as unknown:
+                app.add_event(
+                    app.EventCreate(
+                        title="Unknown",
+                        source_url="https://oldschool.runescape.com/news/test",
+                        stage="release",
+                        published_at=1800000000,
+                        item_ids=[999999],
+                    )
+                )
+            self.assertEqual(unknown.exception.status_code, 404)
+
+            self.assertEqual(
+                app.unlink_event(ev["id"], 11840), {"unlinked": 11840, "event_id": ev["id"]}
+            )
+            self.assertEqual(app.remove_event(ev["id"]), {"deleted": ev["id"]})
+
+    def test_live_known_item_storage_errors_return_503(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(app, "DATABASE", Path(folder)),
+            patch.object(app, "OFFLINE", False),
+        ):
+            for call in (
+                lambda: app.item_history(11840),
+                lambda: app.change(11840, SimpleNamespace(method="PUT")),
+                lambda: app.add_alert(
+                    app.AlertCreate(item_id=11840, side="high", direction="above", threshold_gp=100)
+                ),
+                lambda: app.add_event(
+                    app.EventCreate(
+                        title="Poll 82",
+                        source_url="https://oldschool.runescape.com/news/poll-82",
+                        stage="poll",
+                        published_at=1800000000,
+                        item_ids=[11840],
+                    )
+                ),
+            ):
+                with self.assertRaises(HTTPException) as raised:
+                    call()
+                self.assertEqual(raised.exception.status_code, 503)
+
+    def test_add_event_loads_known_ids_once(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(app, "DATABASE", Path(folder) / "market.sqlite3"),
+            patch.object(app, "OFFLINE", False),
+            patch.object(app.wiki, "known_item_ids", return_value={4151, 11840}) as mock_known,
+        ):
+            ev = app.add_event(
+                app.EventCreate(
+                    title="Rebalance",
+                    source_url="https://oldschool.runescape.com/news/rebalance",
+                    stage="update",
+                    published_at=1800000000,
+                    item_ids=[4151, 11840],
+                )
+            )
+            self.assertEqual(ev["item_ids"], [4151, 11840])
+            mock_known.assert_called_once()

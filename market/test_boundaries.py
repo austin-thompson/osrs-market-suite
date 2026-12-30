@@ -1,12 +1,31 @@
-"""Keep catalogue.py independent of fastapi."""
+"""Enforce module import boundaries across market modules."""
 
 import ast
 import json
 import unittest
 from pathlib import Path
 
+RULES: dict[str, set[str]] = {
+    "catalogue.py": {
+        "app",
+        "wiki",
+        "store",
+        "fastapi",
+        "sqlite3",
+        "http",
+        "urllib.request",
+        "urllib.error",
+    },
+    "store.py": {"app", "wiki", "fastapi", "http", "urllib.request", "urllib.error"},
+    "wiki.py": {"app", "fastapi"},
+}
 
-def violations(text):
+
+def _is_forbidden(module: str, forbidden: set[str]) -> bool:
+    return any(module == rule or module.startswith(f"{rule}.") for rule in forbidden)
+
+
+def violations(filename: str, text: str, forbidden: set[str]):
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
@@ -15,8 +34,8 @@ def violations(text):
         else:
             continue
         for module in modules:
-            if set(module.split(".")) & {"app", "wiki", "store", "fastapi"}:
-                yield f"imports:market/catalogue.py:{module}", node.lineno
+            if _is_forbidden(module, forbidden):
+                yield f"imports:market/{filename}:{module}", node.lineno
 
 
 def allowed_imports():
@@ -44,10 +63,20 @@ def allowed_imports():
 
 class Boundaries(unittest.TestCase):
     def test_dependencies(self):
-        source = Path(__file__).resolve().parent / "catalogue.py"
-        found = dict(violations(source.read_text(encoding="utf8")))
+        market_dir = Path(__file__).resolve().parent
+        found = {}
+        for filename, forbidden in RULES.items():
+            text = (market_dir / filename).read_text(encoding="utf8")
+            found.update(violations(filename, text, forbidden))
         self.assertEqual(set(found), allowed_imports(), f"Import lines {found}")
-        self.assertTrue(list(violations("from fastapi import example")))
+        self.assertTrue(
+            list(violations("catalogue.py", "from fastapi import example", RULES["catalogue.py"]))
+        )
+        self.assertTrue(list(violations("catalogue.py", "import sqlite3", RULES["catalogue.py"])))
+        self.assertTrue(list(violations("store.py", "import app", RULES["store.py"])))
+        self.assertTrue(
+            list(violations("wiki.py", "from fastapi import APIRouter", RULES["wiki.py"]))
+        )
 
 
 if __name__ == "__main__":

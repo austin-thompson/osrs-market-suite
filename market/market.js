@@ -317,6 +317,7 @@ async function loadHistory(itemId, force = false) {
   const key = itemId + ":" + interval;
   if (!force && loadedHistoryKey === key) return;
   const token = ++historyToken;
+  if (!loadedHistoryKey.startsWith(itemId + ":")) eventList.replaceChildren();
   historyMeta.textContent = "Loading " + interval + " history…";
   historyError.hidden = true;
   try {
@@ -333,6 +334,7 @@ async function loadHistory(itemId, force = false) {
   } catch {
     if (token !== historyToken) return;
     chartSvg.replaceChildren();
+    eventList.replaceChildren();
     historyMeta.textContent = "";
     historyError.hidden = false;
     historyError.textContent = "Could not load history for this item.";

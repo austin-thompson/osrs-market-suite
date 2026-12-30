@@ -1,19 +1,11 @@
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
-from fastapi import HTTPException
-
-import app
 from catalogue import (
     catalogue,
     daily_metrics,
     evaluate_alert,
     ge_tax,
-    map_events_to_buckets,
     margin_metrics,
-    pins,
     quote,
     validate_event_url,
 )
@@ -108,7 +100,7 @@ class QuoteTests(unittest.TestCase):
         self.assertEqual(res_missing["status"], "Paused")
         self.assertEqual(res_missing["reason"], "Unavailable")
 
-    def test_event_url_validation_and_bucket_mapping(self):
+    def test_event_url_validation(self):
         self.assertEqual(
             validate_event_url(" https://OldSchool.RuneScape.com/news/post#section "),
             "https://oldschool.runescape.com/news/post",
@@ -127,20 +119,6 @@ class QuoteTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 validate_event_url(bad)
-
-        buckets = [{"timestamp": 1000}, {"timestamp": 1500}, {"timestamp": 2000}]
-        events = [
-            {"id": 1, "published_at": 900},
-            {"id": 2, "published_at": 1250},
-            {"id": 3, "published_at": 2000},
-            {"id": 4, "published_at": 2500},
-        ]
-        mapped = map_events_to_buckets(events, buckets)
-        self.assertEqual([e["id"] for e in mapped], [2, 3])
-        self.assertAlmostEqual(mapped[0]["x_frac"], 0.25)
-        self.assertAlmostEqual(mapped[1]["x_frac"], 1.0)
-        self.assertEqual(map_events_to_buckets(events, [{"timestamp": 1250}])[0]["x_frac"], 0.5)
-        self.assertEqual(map_events_to_buckets(events, []), [])
 
     def test_ge_tax_and_margin_metrics(self):
         # Tax boundaries: <50 -> 0, 50 -> 1, 99 -> 1, 100 -> 2, 250M+ -> 5M cap, bond exempt
@@ -193,22 +171,3 @@ class QuoteTests(unittest.TestCase):
         self.assertEqual(by_id[11840]["buy_limit"], 70)
         self.assertEqual(by_id[554]["metrics"]["tax"], 0)
         self.assertIsNone(by_id[12926]["metrics"]["margin"])
-
-
-class PinTests(unittest.TestCase):
-    def test_reopen(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "market" / "test.sqlite3"
-            self.assertEqual(pins(path), [])
-            self.assertFalse(path.exists())
-            for _ in range(2):
-                pins(path, 11840, True)
-            self.assertEqual(pins(path), [11840])
-            pins(path, 11840, False)
-            self.assertEqual(pins(path), [])
-
-    def test_storage_error(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(app, "DATABASE", Path(folder)):
-            with self.assertRaises(HTTPException) as raised:
-                app.watchlist(11840, True)
-            self.assertEqual(raised.exception.status_code, 503)

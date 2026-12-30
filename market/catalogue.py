@@ -1,7 +1,4 @@
 import math
-import sqlite3
-from contextlib import closing
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -56,17 +53,6 @@ BUY_LIMITS: dict[int, int] = {
     554: 50000,
     12926: 8,
 }
-
-
-def connect_db(path: Path, *, writable: bool = False) -> sqlite3.Connection:
-    if writable:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=5.0)
-    db.execute("PRAGMA busy_timeout = 5000")
-    db.execute("PRAGMA foreign_keys = ON")
-    if writable:
-        db.execute("PRAGMA journal_mode = WAL")
-    return db
 
 
 def quote(price: int | None, traded: int | None, now: int, threshold: int) -> dict[str, Any]:
@@ -182,24 +168,6 @@ def validate_event_url(raw_url: str) -> str:
     return urlunsplit(("https", host, parts.path or "/", parts.query, ""))
 
 
-def map_events_to_buckets(
-    events: list[dict[str, Any]], buckets: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    if not buckets:
-        return []
-    min_ts = buckets[0]["timestamp"]
-    max_ts = buckets[-1]["timestamp"]
-    span = max_ts - min_ts
-    mapped: list[dict[str, Any]] = []
-    for ev in events:
-        ts = ev.get("published_at")
-        if not isinstance(ts, int) or ts < min_ts or ts > max_ts:
-            continue
-        x_frac = 0.5 if span <= 0 else (ts - min_ts) / span
-        mapped.append(dict(**ev, x_frac=x_frac))
-    return mapped
-
-
 def ge_tax(sell_gp: int, item_id: int | None = None) -> int:
     if sell_gp <= 0 or (item_id is not None and item_id in TAX_EXEMPT_IDS):
         return 0
@@ -263,21 +231,6 @@ def catalogue() -> dict[str, Any]:
         threshold=STALE_AFTER,
         items=items,
     )
-
-
-def pins(path: Path, item_id: int | None = None, pinned: bool = False) -> list[int]:
-    if item_id is None and not path.exists():
-        return []
-    with closing(connect_db(path, writable=True)) as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS pins (item_id INTEGER PRIMARY KEY)")
-        if item_id is not None:
-            sql = (
-                "INSERT OR IGNORE INTO pins VALUES (?)"
-                if pinned
-                else ("DELETE FROM pins WHERE item_id = ?")
-            )
-            db.execute(sql, (item_id,))
-        return [row[0] for row in db.execute("SELECT item_id FROM pins ORDER BY item_id")]
 
 
 def simulated_history(
