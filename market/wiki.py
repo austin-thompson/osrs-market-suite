@@ -9,7 +9,8 @@ from typing import Any, NewType
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from catalogue import STALE_AFTER, connect_db, daily_metrics, margin_metrics, quote
+from catalogue import STALE_AFTER, daily_metrics, margin_metrics, quote
+from store import connect_db, table_exists
 
 SOURCE = "OSRS Wiki"
 BASE_URL = "https://prices.runescape.wiki/api/v1/osrs"
@@ -187,10 +188,7 @@ def _init_schema(db: sqlite3.Connection) -> None:
 
 
 def _read_meta(db: sqlite3.Connection) -> dict[str, str]:
-    exists = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_meta'"
-    ).fetchone()
-    if not exists:
+    if not table_exists(db, "sync_meta"):
         return {}
     return dict(db.execute("SELECT key, value FROM sync_meta").fetchall())
 
@@ -297,10 +295,7 @@ def known_item_ids(path: Path) -> set[int]:
     if not path.exists():
         return set()
     with closing(connect_db(path)) as db:
-        exists = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items'"
-        ).fetchone()
-        if not exists:
+        if not table_exists(db, "items"):
             return set()
         return {row[0] for row in db.execute("SELECT item_id FROM items")}
 
@@ -333,34 +328,31 @@ def load_live_catalogue(
         has_items = "items" in tables
         has_quotes = "quotes" in tables
         has_daily = "daily_24h" in tables
-        item_cols = (
-            {row[1] for row in db.execute("PRAGMA table_info(items)").fetchall()}
-            if has_items
-            else set()
-        )
-        limit_col = "i.buy_limit" if "buy_limit" in item_cols else "NULL"
         rows: list[tuple[Any, ...]] = []
-        if has_items and has_quotes and has_daily:
-            rows = db.execute(
-                f"SELECT i.item_id, i.name, {limit_col}, q.high_gp, q.high_time, q.low_gp, "
-                "q.low_time, q.collected_at, d.avg_high_gp, d.high_volume, d.avg_low_gp, "
-                "d.low_volume FROM items i "
-                "LEFT JOIN quotes q ON i.item_id = q.item_id "
-                "LEFT JOIN daily_24h d ON i.item_id = d.item_id "
+        if has_items:
+            item_cols = {row[1] for row in db.execute("PRAGMA table_info(items)").fetchall()}
+            limit_col = "i.buy_limit" if "buy_limit" in item_cols else "NULL"
+            quote_cols = (
+                "q.high_gp, q.high_time, q.low_gp, q.low_time, q.collected_at"
+                if has_quotes
+                else "NULL, NULL, NULL, NULL, NULL"
+            )
+            daily_cols = (
+                "d.avg_high_gp, d.high_volume, d.avg_low_gp, d.low_volume"
+                if has_daily
+                else "NULL, NULL, NULL, NULL"
+            )
+            joins = []
+            if has_quotes:
+                joins.append("LEFT JOIN quotes q ON i.item_id = q.item_id")
+            if has_daily:
+                joins.append("LEFT JOIN daily_24h d ON i.item_id = d.item_id")
+            sql = (
+                f"SELECT i.item_id, i.name, {limit_col}, {quote_cols}, {daily_cols} "
+                f"FROM items i {' '.join(joins)} "
                 "ORDER BY i.name COLLATE NOCASE, i.item_id"
-            ).fetchall()
-        elif has_items and has_quotes:
-            rows = db.execute(
-                f"SELECT i.item_id, i.name, {limit_col}, q.high_gp, q.high_time, q.low_gp, "
-                "q.low_time, q.collected_at, NULL, NULL, NULL, NULL "
-                "FROM items i LEFT JOIN quotes q ON i.item_id = q.item_id "
-                "ORDER BY i.name COLLATE NOCASE, i.item_id"
-            ).fetchall()
-        elif has_items:
-            rows = db.execute(
-                f"SELECT i.item_id, i.name, {limit_col}, NULL, NULL, NULL, NULL, NULL, "
-                "NULL, NULL, NULL, NULL FROM items i ORDER BY i.name COLLATE NOCASE, i.item_id"
-            ).fetchall()
+            )
+            rows = db.execute(sql).fetchall()
     last_error = meta.get("last_error") or None
     items = []
     for (
@@ -420,18 +412,16 @@ def _format_error(exc: Exception) -> str:
     return f"Refresh failed: {exc}"
 
 
-def _meta_value(path: Path, key: str) -> str | None:
+def _load_refresh_state(path: Path) -> tuple[dict[str, str], bool]:
     if not path.exists():
-        return None
+        return {}, False
     with closing(connect_db(path)) as db:
-        return _read_meta(db).get(key)
-
-
-def _meta_timestamp(path: Path, key: str) -> int | None:
-    if not path.exists():
-        return None
-    with closing(connect_db(path)) as db:
-        return _int_meta(_read_meta(db), key)
+        meta = _read_meta(db)
+        has_items = (
+            table_exists(db, "items")
+            and db.execute("SELECT 1 FROM items LIMIT 1").fetchone() is not None
+        )
+        return meta, has_items
 
 
 def parse_timeseries(
@@ -495,10 +485,7 @@ def load_history(
     rows = []
     if path.exists():
         with closing(connect_db(path)) as db:
-            exists = db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'price_history'"
-            ).fetchone()
-            if exists:
+            if table_exists(db, "price_history"):
                 clauses = ["source = ?", "item_id = ?", "interval = ?"]
                 params: list[Any] = [source, item_id, interval]
                 if start is not None:
@@ -594,9 +581,10 @@ def refresh(
         attempted_at = now_fn()
         base = base_url.rstrip("/")
         try:
-            cached_mapping = _meta_timestamp(path, "mapping_collected")
-            mapping_schema = _meta_value(path, "mapping_schema")
-            has_items = bool(known_item_ids(path))
+            meta, has_items = _load_refresh_state(path)
+            cached_mapping = _int_meta(meta, "mapping_collected")
+            mapping_schema = meta.get("mapping_schema")
+            cached_daily = _int_meta(meta, "daily_collected")
             need_mapping = (
                 force_mapping
                 or not has_items
@@ -623,7 +611,6 @@ def refresh(
 
         refreshed_daily = False
         daily_error: str | None = None
-        cached_daily = _meta_timestamp(path, "daily_collected")
         need_daily = (
             force_daily or cached_daily is None or (attempted_at - cached_daily) >= daily_ttl
         )

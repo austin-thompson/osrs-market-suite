@@ -3,10 +3,46 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from catalogue import VALID_EVENT_STAGES, connect_db, validate_event_url
+from catalogue import VALID_EVENT_STAGES, validate_event_url
 
 VALID_SIDES = ("high", "low")
 VALID_DIRECTIONS = ("above", "below")
+
+
+def connect_db(path: Path, *, writable: bool = False) -> sqlite3.Connection:
+    if writable:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=5.0)
+    db.execute("PRAGMA busy_timeout = 5000")
+    db.execute("PRAGMA foreign_keys = ON")
+    if writable:
+        db.execute("PRAGMA journal_mode = WAL")
+    return db
+
+
+def table_exists(db: sqlite3.Connection, name: str) -> bool:
+    return (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (name,),
+        ).fetchone()
+        is not None
+    )
+
+
+def pins(path: Path, item_id: int | None = None, pinned: bool = False) -> list[int]:
+    if item_id is None and not path.exists():
+        return []
+    with closing(connect_db(path, writable=True)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS pins (item_id INTEGER PRIMARY KEY)")
+        if item_id is not None:
+            sql = (
+                "INSERT OR IGNORE INTO pins VALUES (?)"
+                if pinned
+                else "DELETE FROM pins WHERE item_id = ?"
+            )
+            db.execute(sql, (item_id,))
+        return [row[0] for row in db.execute("SELECT item_id FROM pins ORDER BY item_id")]
 
 
 def _ensure_alerts_table(db: sqlite3.Connection) -> None:
@@ -26,10 +62,7 @@ def list_alerts(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     with closing(connect_db(path)) as db:
-        exists = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alerts'"
-        ).fetchone()
-        if not exists:
+        if not table_exists(db, "alerts"):
             return []
         rows = db.execute(
             "SELECT id, item_id, side, direction, threshold_gp, created_at "
@@ -89,10 +122,7 @@ def delete_alert(path: Path, alert_id: int) -> bool:
     if not path.exists():
         return False
     with closing(connect_db(path, writable=True)) as db, db:
-        exists = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alerts'"
-        ).fetchone()
-        if not exists:
+        if not table_exists(db, "alerts"):
             return False
         cur = db.execute("DELETE FROM alerts WHERE id = ?", (alert_id,))
         return cur.rowcount > 0
@@ -190,10 +220,7 @@ def list_item_events(
     if not path.exists():
         return []
     with closing(connect_db(path)) as db:
-        exists = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'"
-        ).fetchone()
-        if not exists:
+        if not table_exists(db, "events"):
             return []
         clauses = ["ei.item_id = ?"]
         params: list[Any] = [item_id]
@@ -227,10 +254,7 @@ def unlink_event_item(path: Path, event_id: int, item_id: int) -> bool:
     if not path.exists():
         return False
     with closing(connect_db(path, writable=True)) as db, db:
-        exists = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_items'"
-        ).fetchone()
-        if not exists:
+        if not table_exists(db, "event_items"):
             return False
         cur = db.execute(
             "DELETE FROM event_items WHERE event_id = ? AND item_id = ?",
@@ -243,10 +267,7 @@ def delete_event(path: Path, event_id: int) -> bool:
     if not path.exists():
         return False
     with closing(connect_db(path, writable=True)) as db, db:
-        exists = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'"
-        ).fetchone()
-        if not exists:
+        if not table_exists(db, "events"):
             return False
         cur = db.execute("DELETE FROM events WHERE id = ?", (event_id,))
         return cur.rowcount > 0

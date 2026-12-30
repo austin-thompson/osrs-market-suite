@@ -2,13 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-from fastapi import HTTPException
-
-import app
 import wiki
-from catalogue import pins
+from store import pins
 
 
 class InputBounds(unittest.TestCase):
@@ -251,12 +247,6 @@ class RefreshLifecycleTests(unittest.TestCase):
             self.assertEqual(pins(db_path), [11840])
             boots_after = next(i for i in after_fail["items"] if i["id"] == 11840)
             self.assertEqual(boots_after["high"]["gp"], 162300)
-
-    def test_offline_refresh_endpoint_rejected(self):
-        with patch.object(app, "OFFLINE", True):
-            with self.assertRaises(HTTPException) as raised:
-                app.refresh_now()
-            self.assertEqual(raised.exception.status_code, 409)
 
     def test_legacy_db_without_daily_table_loads_cleanly(self):
         import sqlite3

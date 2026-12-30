@@ -15,7 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import store
 import wiki
-from catalogue import ITEMS, catalogue, evaluate_alert, pins, simulated_history
+from catalogue import ITEMS, catalogue, evaluate_alert, simulated_history
 
 DATABASE = Path.home() / ".osrs-market" / "market.sqlite3"
 OFFLINE = False
@@ -33,8 +33,13 @@ def _refresh_loop(stop: threading.Event) -> None:
         stop.wait(REFRESH_INTERVAL)
 
 
-def _is_known(item_id: int) -> bool:
-    return item_id in (ITEMS if OFFLINE else wiki.known_item_ids(DATABASE))
+def _known_item_ids(storage_label: str) -> set[int]:
+    if OFFLINE:
+        return set(ITEMS)
+    try:
+        return wiki.known_item_ids(DATABASE)
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, f"{storage_label} storage unavailable") from exc
 
 
 @asynccontextmanager
@@ -90,7 +95,7 @@ def item_history(
         raise HTTPException(400, f"Invalid interval; choose from {', '.join(wiki.VALID_INTERVALS)}")
     if start is not None and end is not None and start > end:
         raise HTTPException(400, "start must be <= end")
-    if not _is_known(item_id):
+    if item_id not in _known_item_ids("History"):
         raise HTTPException(404, "Unknown item")
     if OFFLINE:
         return simulated_history(item_id, interval, start=start, end=end)
@@ -110,7 +115,7 @@ def item_history(
 
 def watchlist(item_id: int | None = None, pinned: bool = False) -> list[int]:
     try:
-        return pins(DATABASE, item_id, pinned)
+        return store.pins(DATABASE, item_id, pinned)
     except (sqlite3.Error, OSError) as exc:
         raise HTTPException(503, "Watchlist storage unavailable") from exc
 
@@ -125,7 +130,7 @@ def saved() -> list[int]:
 def change(item_id: int, request: Request) -> list[int]:
     pinned = request.method == "PUT"
     # Unpinning an already-saved id stays allowed even if it left the catalogue.
-    if (pinned or item_id not in watchlist()) and not _is_known(item_id):
+    if (pinned or item_id not in watchlist()) and item_id not in _known_item_ids("Watchlist"):
         raise HTTPException(404, "Unknown item")
     return watchlist(item_id, pinned)
 
@@ -160,7 +165,7 @@ def get_alerts() -> dict[str, Any]:
 def add_alert(body: AlertCreate) -> dict[str, Any]:
     if not 0 < body.threshold_gp < 2**63:
         raise HTTPException(400, "threshold_gp must be a positive integer")
-    if not _is_known(body.item_id):
+    if body.item_id not in _known_item_ids("Alert"):
         raise HTTPException(404, "Unknown item")
     try:
         created = store.create_alert(
@@ -213,8 +218,9 @@ def item_events(item_id: int, start: int | None = None, end: int | None = None) 
 def add_event(body: EventCreate) -> dict[str, Any]:
     if not body.item_ids:
         raise HTTPException(400, "item_ids must not be empty")
+    known = _known_item_ids("Event")
     for item_id in body.item_ids:
-        if not _is_known(item_id):
+        if item_id not in known:
             raise HTTPException(404, f"Unknown item {item_id}")
     try:
         return store.create_event(
