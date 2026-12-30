@@ -9,7 +9,7 @@ from typing import Any, NewType
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from catalogue import STALE_AFTER, connect_db, daily_metrics, quote
+from catalogue import STALE_AFTER, connect_db, daily_metrics, margin_metrics, quote
 
 SOURCE = "OSRS Wiki"
 BASE_URL = "https://prices.runescape.wiki/api/v1/osrs"
@@ -20,7 +20,8 @@ DAILY_TTL = 3600
 REFRESH_INTERVAL = 60
 VALID_INTERVALS = ("5m", "1h", "6h", "24h")
 HISTORY_TTL = {"5m": 300, "1h": 900, "6h": 3600, "24h": 3600}
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+MAPPING_SCHEMA = "2"
 
 _refresh_lock = threading.Lock()
 
@@ -48,10 +49,10 @@ def _quantity(raw: object) -> Quantity | None:
     return None if value is None else Quantity(value)
 
 
-def parse_mapping(payload: Any) -> list[tuple[int, str]]:
+def parse_mapping(payload: Any) -> list[tuple[int, str, int | None]]:
     if not isinstance(payload, list):
         raise ValueError("Mapping payload must be a JSON list")
-    items: list[tuple[int, str]] = []
+    items: list[tuple[int, str, int | None]] = []
     for entry in payload:
         if not isinstance(entry, dict):
             continue
@@ -59,7 +60,9 @@ def parse_mapping(payload: Any) -> list[tuple[int, str]]:
         name = entry.get("name")
         if item_id is None or item_id <= 0 or not isinstance(name, str) or not name.strip():
             continue
-        items.append((item_id, name.strip()))
+        raw_limit = _as_int(entry.get("limit"))
+        buy_limit = raw_limit if raw_limit is not None and raw_limit > 0 else None
+        items.append((item_id, name.strip(), buy_limit))
     if not items:
         raise ValueError("Mapping payload contained no valid items")
     return items
@@ -176,6 +179,10 @@ def _init_schema(db: sqlite3.Connection) -> None:
             "low_volume INTEGER, "
             "collected_at INTEGER NOT NULL)"
         )
+    if version < 2:
+        cols = {row[1] for row in db.execute("PRAGMA table_info(items)").fetchall()}
+        if "buy_limit" not in cols:
+            db.execute("ALTER TABLE items ADD COLUMN buy_limit INTEGER")
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -212,15 +219,19 @@ def _ensure_db(path: Path) -> sqlite3.Connection:
     return db
 
 
-def save_mapping(path: Path, items: list[tuple[int, str]], collected_at: int) -> None:
+def save_mapping(path: Path, items: list[tuple[int, str, int | None]], collected_at: int) -> None:
     with closing(_ensure_db(path)) as db, db:
         db.executemany(
-            "INSERT INTO items (item_id, name, updated_at) VALUES (?, ?, ?) "
+            "INSERT INTO items (item_id, name, buy_limit, updated_at) VALUES (?, ?, ?, ?) "
             "ON CONFLICT(item_id) DO UPDATE SET "
-            "name = excluded.name, updated_at = excluded.updated_at",
-            [(item_id, name, collected_at) for item_id, name in items],
+            "name = excluded.name, buy_limit = excluded.buy_limit, "
+            "updated_at = excluded.updated_at",
+            [(item_id, name, buy_limit, collected_at) for item_id, name, buy_limit in items],
         )
-        _write_meta(db, {"mapping_collected": str(collected_at)})
+        _write_meta(
+            db,
+            {"mapping_collected": str(collected_at), "mapping_schema": MAPPING_SCHEMA},
+        )
 
 
 def save_quotes(
@@ -322,33 +333,40 @@ def load_live_catalogue(
         has_items = "items" in tables
         has_quotes = "quotes" in tables
         has_daily = "daily_24h" in tables
+        item_cols = (
+            {row[1] for row in db.execute("PRAGMA table_info(items)").fetchall()}
+            if has_items
+            else set()
+        )
+        limit_col = "i.buy_limit" if "buy_limit" in item_cols else "NULL"
         rows: list[tuple[Any, ...]] = []
         if has_items and has_quotes and has_daily:
             rows = db.execute(
-                "SELECT i.item_id, i.name, q.high_gp, q.high_time, q.low_gp, q.low_time, "
-                "q.collected_at, d.avg_high_gp, d.high_volume, d.avg_low_gp, d.low_volume "
-                "FROM items i "
+                f"SELECT i.item_id, i.name, {limit_col}, q.high_gp, q.high_time, q.low_gp, "
+                "q.low_time, q.collected_at, d.avg_high_gp, d.high_volume, d.avg_low_gp, "
+                "d.low_volume FROM items i "
                 "LEFT JOIN quotes q ON i.item_id = q.item_id "
                 "LEFT JOIN daily_24h d ON i.item_id = d.item_id "
                 "ORDER BY i.name COLLATE NOCASE, i.item_id"
             ).fetchall()
         elif has_items and has_quotes:
             rows = db.execute(
-                "SELECT i.item_id, i.name, q.high_gp, q.high_time, q.low_gp, q.low_time, "
-                "q.collected_at, NULL, NULL, NULL, NULL "
+                f"SELECT i.item_id, i.name, {limit_col}, q.high_gp, q.high_time, q.low_gp, "
+                "q.low_time, q.collected_at, NULL, NULL, NULL, NULL "
                 "FROM items i LEFT JOIN quotes q ON i.item_id = q.item_id "
                 "ORDER BY i.name COLLATE NOCASE, i.item_id"
             ).fetchall()
         elif has_items:
             rows = db.execute(
-                "SELECT item_id, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL "
-                "FROM items ORDER BY name COLLATE NOCASE, item_id"
+                f"SELECT i.item_id, i.name, {limit_col}, NULL, NULL, NULL, NULL, NULL, "
+                "NULL, NULL, NULL, NULL FROM items i ORDER BY i.name COLLATE NOCASE, i.item_id"
             ).fetchall()
     last_error = meta.get("last_error") or None
     items = []
     for (
         item_id,
         name,
+        buy_limit,
         high_gp,
         high_time,
         low_gp,
@@ -365,10 +383,12 @@ def load_live_catalogue(
             dict(
                 id=item_id,
                 name=name,
+                buy_limit=buy_limit,
                 collected=q_collected,
                 high=high_q,
                 low=low_q,
                 daily=daily_metrics(high_q, low_q, avg_high, high_vol, avg_low, low_vol),
+                metrics=margin_metrics(high_gp, low_gp, buy_limit, item_id),
             )
         )
     return dict(
@@ -398,6 +418,13 @@ def _format_error(exc: Exception) -> str:
     if isinstance(exc, (json.JSONDecodeError, ValueError)):
         return f"Invalid response from {SOURCE}: {exc}"
     return f"Refresh failed: {exc}"
+
+
+def _meta_value(path: Path, key: str) -> str | None:
+    if not path.exists():
+        return None
+    with closing(connect_db(path)) as db:
+        return _read_meta(db).get(key)
 
 
 def _meta_timestamp(path: Path, key: str) -> int | None:
@@ -568,11 +595,13 @@ def refresh(
         base = base_url.rstrip("/")
         try:
             cached_mapping = _meta_timestamp(path, "mapping_collected")
+            mapping_schema = _meta_value(path, "mapping_schema")
             has_items = bool(known_item_ids(path))
             need_mapping = (
                 force_mapping
                 or not has_items
                 or cached_mapping is None
+                or mapping_schema != MAPPING_SCHEMA
                 or (attempted_at - cached_mapping) >= mapping_ttl
             )
             if need_mapping:

@@ -2,6 +2,8 @@ const byId = id => document.getElementById(id);
 const search = byId("search");
 const watch = byId("watch");
 const all = byId("all");
+const viewActivity = byId("view-activity");
+const viewMargins = byId("view-margins");
 const refresh = byId("refresh");
 const rows = byId("rows");
 const error = byId("error");
@@ -41,9 +43,12 @@ const SORT_COLUMNS = {
   low: {label: "Low · GP", value: item => item.low.gp},
   volume: {label: "24h Vol", value: item => item.daily ? item.daily.volume : null},
   change: {label: "vs 24h Avg", value: item => item.daily ? item.daily.change_pct : null},
+  margin: {label: "Margin · GP", value: item => item.metrics ? item.metrics.margin : null},
+  roi: {label: "ROI %", value: item => item.metrics ? item.metrics.roi_pct : null},
 };
 const gp = side => side.gp === null ? "Unavailable" : side.gp.toLocaleString("en-US") + " GP";
 const gpShort = value => value === null || value === undefined ? "—" : value.toLocaleString("en-US");
+const gpSigned = value => value === null || value === undefined ? "—" : (value > 0 ? "+" : "") + value.toLocaleString("en-US");
 const pctShort = value => value === null || value === undefined ? "—" : (value > 0 ? "+" : "") + value.toFixed(1) + "%";
 const utc = seconds => new Date(seconds * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
 const utcShort = seconds => new Date(seconds * 1000).toISOString().slice(5, 16).replace("T", " ") + " UTC";
@@ -57,6 +62,7 @@ function formatAge(seconds) {
 }
 
 let items = [], pins = [], alerts = [], selectedId = null, onlyPinned = false, saving = false, refreshing = false;
+let tableView = "activity"; // "activity" | "margins"
 let mode = "offline", lastError = null, hasLoaded = false;
 let sortKey = null, sortDir = 0; // 0 = none, 1 = asc, -1 = desc
 let interval = "1h", historyToken = 0, loadedHistoryKey = "";
@@ -376,6 +382,25 @@ function select(item, forceHistory = false) {
     const avgSummary = "24h avg high " + gpShort(daily.avg_high) + " · low " + gpShort(daily.avg_low);
     quotes.append(element("small", daily.basis ? basisLabels[daily.basis] + " · " + avgSummary : avgSummary));
   }
+  const metrics = item.metrics;
+  if (metrics) {
+    const marginLine = element("div", "Post-tax margin", "line");
+    const mClass = metrics.margin === null ? "" : metrics.margin > 0 ? "pos" : metrics.margin < 0 ? "neg" : "";
+    marginLine.append(element("b", metrics.margin === null ? "Unavailable" : gpSigned(metrics.margin) + " GP", mClass));
+    quotes.append(marginLine);
+    const details = [];
+    if (metrics.roi_pct !== null) details.push("ROI " + pctShort(metrics.roi_pct));
+    if (metrics.tax !== null) {
+      const taxNote = metrics.tax_exempt ? "Exempt" : metrics.tax_capped ? "Capped 5M" : "2%";
+      details.push("Tax " + gpShort(metrics.tax) + " GP (" + taxNote + ")");
+    }
+    details.push("4h limit " + (item.buy_limit === null || item.buy_limit === undefined ? "Unavailable" : gpShort(item.buy_limit)));
+    if (metrics.max_profit !== null) details.push("Max/limit " + gpSigned(metrics.max_profit) + " GP");
+    quotes.append(element("small", details.join(" · ")));
+    if (metrics.margin !== null && (item.high.status !== "Recent" || item.low.status !== "Recent")) {
+      quotes.append(element("small", "Margin uses non-recent quote(s) — check side freshness.", "Stale"));
+    }
+  }
   if (forceHistory || prevId !== item.id || loadedHistoryKey !== item.id + ":" + interval) {
     loadHistory(item.id, forceHistory);
   }
@@ -485,11 +510,19 @@ function render() {
 
     const highCell = element("td", gpShort(item.high.gp));
     const lowCell = element("td", gpShort(item.low.gp));
-    const volCell = element("td", gpShort(item.daily ? item.daily.volume : null));
-    const chg = item.daily ? item.daily.change_pct : null;
-    const chgClass = chg === null ? "" : chg > 0 ? "pos" : chg < 0 ? "neg" : "";
-    const chgCell = element("td", pctShort(chg), chgClass);
-    row.append(pinCell, nameCell, highCell, lowCell, volCell, chgCell);
+    if (tableView === "margins") {
+      const m = item.metrics ? item.metrics.margin : null;
+      const r = item.metrics ? item.metrics.roi_pct : null;
+      const mClass = m === null ? "" : m > 0 ? "pos" : m < 0 ? "neg" : "";
+      const rClass = r === null ? "" : r > 0 ? "pos" : r < 0 ? "neg" : "";
+      row.append(pinCell, nameCell, highCell, lowCell, element("td", gpSigned(m), mClass), element("td", pctShort(r), rClass));
+    } else {
+      const volCell = element("td", gpShort(item.daily ? item.daily.volume : null));
+      const chg = item.daily ? item.daily.change_pct : null;
+      const chgClass = chg === null ? "" : chg > 0 ? "pos" : chg < 0 ? "neg" : "";
+      const chgCell = element("td", pctShort(chg), chgClass);
+      row.append(pinCell, nameCell, highCell, lowCell, volCell, chgCell);
+    }
     rows.append(row);
   }
   const suffix = matches.length > visible.length ?
@@ -623,6 +656,19 @@ async function start() {
       page = 1;
       watch.setAttribute("aria-pressed", onlyPinned);
       all.setAttribute("aria-pressed", !onlyPinned);
+      render();
+    };
+  }
+  for (const button of [viewActivity, viewMargins]) {
+    button.onclick = () => {
+      tableView = button === viewMargins ? "margins" : "activity";
+      viewActivity.setAttribute("aria-pressed", tableView === "activity");
+      viewMargins.setAttribute("aria-pressed", tableView === "margins");
+      for (const th of document.querySelectorAll(".col-activity")) th.hidden = tableView !== "activity";
+      for (const th of document.querySelectorAll(".col-margins")) th.hidden = tableView !== "margins";
+      if (tableView === "activity" && (sortKey === "margin" || sortKey === "roi")) { sortKey = null; sortDir = 0; }
+      if (tableView === "margins" && (sortKey === "volume" || sortKey === "change")) { sortKey = null; sortDir = 0; }
+      page = 1;
       render();
     };
   }

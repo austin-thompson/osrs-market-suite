@@ -41,8 +41,8 @@ class FakeResponse:
 class ParserTests(unittest.TestCase):
     def test_parse_mapping(self):
         payload = [
-            {"id": 4151, "name": " Abyssal whip "},
-            {"id": 11840, "name": "Dragon boots"},
+            {"id": 4151, "name": " Abyssal whip ", "limit": 70},
+            {"id": 11840, "name": "Dragon boots", "limit": 0},
             {"id": "bad", "name": "Ignored"},
             {"id": 0, "name": "Zero id"},
             {"id": True, "name": "Bool id"},
@@ -51,7 +51,7 @@ class ParserTests(unittest.TestCase):
         ]
         self.assertEqual(
             wiki.parse_mapping(payload),
-            [(4151, "Abyssal whip"), (11840, "Dragon boots")],
+            [(4151, "Abyssal whip", 70), (11840, "Dragon boots", None)],
         )
 
     def test_parse_mapping_rejects_empty_or_wrong_shape(self):
@@ -146,8 +146,8 @@ class RefreshLifecycleTests(unittest.TestCase):
                 if req.full_url.endswith("/mapping"):
                     return FakeResponse(
                         [
-                            {"id": 11840, "name": "Dragon boots"},
-                            {"id": 12926, "name": "Toxic blowpipe"},
+                            {"id": 11840, "name": "Dragon boots", "limit": 70},
+                            {"id": 12926, "name": "Toxic blowpipe", "limit": 8},
                         ]
                     )
                 if req.full_url.endswith("/latest"):
@@ -280,8 +280,37 @@ class RefreshLifecycleTests(unittest.TestCase):
                 )
             cat = wiki.load_live_catalogue(db_path, now=150)
             self.assertEqual(len(cat["items"]), 1)
+            self.assertIsNone(cat["items"][0]["buy_limit"])
             self.assertIsNone(cat["items"][0]["daily"]["volume"])
             self.assertIsNone(cat["items"][0]["daily"]["change_pct"])
+
+            # Refreshing against legacy DB migrates buy_limit and backfills mapping immediately
+            def upgrade_opener(req, timeout=15):
+                if req.full_url.endswith("/mapping"):
+                    return FakeResponse([{"id": 11840, "name": "Dragon boots", "limit": 70}])
+                if req.full_url.endswith("/latest"):
+                    return FakeResponse(
+                        {
+                            "data": {
+                                "11840": {
+                                    "high": 162300,
+                                    "highTime": 150,
+                                    "low": 157430,
+                                    "lowTime": 150,
+                                }
+                            }
+                        }
+                    )
+                if req.full_url.endswith("/24h"):
+                    return FakeResponse({"data": {}})
+                raise AssertionError(req.full_url)
+
+            res = wiki.refresh(db_path, now_fn=lambda: 160, opener=upgrade_opener)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["refreshed_mapping"])
+            upgraded = wiki.load_live_catalogue(db_path, now=170)
+            self.assertEqual(upgraded["items"][0]["buy_limit"], 70)
+            self.assertEqual(upgraded["items"][0]["metrics"]["tax"], 3246)
 
 
 class HistoryTests(unittest.TestCase):
