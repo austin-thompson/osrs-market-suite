@@ -13,7 +13,7 @@ from catalogue import STALE_AFTER, connect_db, daily_metrics, margin_metrics, qu
 
 SOURCE = "OSRS Wiki"
 BASE_URL = "https://prices.runescape.wiki/api/v1/osrs"
-USER_AGENT = "osrs-market-suite/0.4 (+https://github.com/austin-thompson/osrs-market-suite)"
+USER_AGENT = "osrs-market-suite/0.5 (+https://github.com/austin-thompson/osrs-market-suite)"
 REQUEST_TIMEOUT = 15
 MAPPING_TTL = 86400
 DAILY_TTL = 3600
