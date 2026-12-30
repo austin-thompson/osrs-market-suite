@@ -9,16 +9,18 @@ from typing import Any, NewType
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from catalogue import STALE_AFTER, quote
+from catalogue import STALE_AFTER, connect_db, daily_metrics, quote
 
 SOURCE = "OSRS Wiki"
 BASE_URL = "https://prices.runescape.wiki/api/v1/osrs"
 USER_AGENT = "osrs-market-suite/0.4 (+https://github.com/austin-thompson/osrs-market-suite)"
 REQUEST_TIMEOUT = 15
 MAPPING_TTL = 86400
+DAILY_TTL = 3600
 REFRESH_INTERVAL = 60
 VALID_INTERVALS = ("5m", "1h", "6h", "24h")
 HISTORY_TTL = {"5m": 300, "1h": 900, "6h": 3600, "24h": 3600}
+SCHEMA_VERSION = 1
 
 _refresh_lock = threading.Lock()
 
@@ -27,6 +29,7 @@ ItemId = NewType("ItemId", int)
 Gold = NewType("Gold", int)
 Quantity = NewType("Quantity", int)
 Latest = tuple[Gold | None, int | None, Gold | None, int | None]
+Daily = tuple[Gold | None, Quantity | None, Gold | None, Quantity | None]
 
 
 def _as_int(value: Any) -> int | None:
@@ -62,6 +65,20 @@ def parse_mapping(payload: Any) -> list[tuple[int, str]]:
     return items
 
 
+def _parse_item_id(raw_id: Any) -> ItemId | None:
+    if (
+        not isinstance(raw_id, str)
+        or not raw_id.isascii()
+        or not raw_id.isdigit()
+        or len(raw_id) > 19
+    ):
+        return None
+    item_id = int(raw_id)
+    if not 0 < item_id < 2**63:
+        return None
+    return ItemId(item_id)
+
+
 def parse_latest(payload: Any) -> dict[ItemId, Latest]:
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
         raise ValueError("Latest payload must contain a JSON object under 'data'")
@@ -70,23 +87,34 @@ def parse_latest(payload: Any) -> dict[ItemId, Latest]:
         raise ValueError("Unsupported latest prices schema")
     quotes: dict[ItemId, Latest] = {}
     for raw_id, entry in payload["data"].items():
-        if (
-            not isinstance(raw_id, str)
-            or not raw_id.isascii()
-            or not raw_id.isdigit()
-            or len(raw_id) > 19
-            or not isinstance(entry, dict)
-        ):
-            continue
-        item_id = int(raw_id)
-        if not 0 < item_id < 2**63:
+        item_id = _parse_item_id(raw_id)
+        if item_id is None or not isinstance(entry, dict):
             continue
         high_gp = _gold(entry.get("high"))
         high_time = _as_int(entry.get("highTime"))
         low_gp = _gold(entry.get("low"))
         low_time = _as_int(entry.get("lowTime"))
-        quotes[ItemId(item_id)] = (high_gp, high_time, low_gp, low_time)
+        quotes[item_id] = (high_gp, high_time, low_gp, low_time)
     return quotes
+
+
+def parse_24h(payload: Any) -> dict[ItemId, Daily]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        raise ValueError("24h payload must contain a JSON object under 'data'")
+    version = payload.get("schema", 1)
+    if type(version) is not int or version != 1:
+        raise ValueError("Unsupported 24h prices schema")
+    daily: dict[ItemId, Daily] = {}
+    for raw_id, entry in payload["data"].items():
+        item_id = _parse_item_id(raw_id)
+        if item_id is None or not isinstance(entry, dict):
+            continue
+        avg_high = _gold(entry.get("avgHighPrice"))
+        high_vol = _quantity(entry.get("highPriceVolume"))
+        avg_low = _gold(entry.get("avgLowPrice"))
+        low_vol = _quantity(entry.get("lowPriceVolume"))
+        daily[item_id] = (avg_high, high_vol, avg_low, low_vol)
+    return daily
 
 
 def fetch_json(
@@ -136,6 +164,19 @@ def _init_schema(db: sqlite3.Connection) -> None:
         "collected_at INTEGER NOT NULL, "
         "PRIMARY KEY (source, item_id, interval, bucket_start))"
     )
+    version = int(db.execute("PRAGMA user_version").fetchone()[0])
+    if version < 1:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS daily_24h ("
+            "item_id INTEGER PRIMARY KEY, "
+            "source TEXT NOT NULL, "
+            "avg_high_gp INTEGER, "
+            "high_volume INTEGER, "
+            "avg_low_gp INTEGER, "
+            "low_volume INTEGER, "
+            "collected_at INTEGER NOT NULL)"
+        )
+        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 def _read_meta(db: sqlite3.Connection) -> dict[str, str]:
@@ -166,8 +207,7 @@ def _int_meta(meta: dict[str, str], key: str) -> int | None:
 
 
 def _ensure_db(path: Path) -> sqlite3.Connection:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path)
+    db = connect_db(path, writable=True)
     _init_schema(db)
     return db
 
@@ -214,6 +254,29 @@ def save_quotes(
         )
 
 
+def save_daily(
+    path: Path,
+    daily: dict[ItemId, Daily],
+    collected_at: int,
+    source: str = SOURCE,
+) -> None:
+    with closing(_ensure_db(path)) as db, db:
+        db.executemany(
+            "INSERT INTO daily_24h "
+            "(item_id, source, avg_high_gp, high_volume, avg_low_gp, low_volume, collected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(item_id) DO UPDATE SET "
+            "source = excluded.source, avg_high_gp = excluded.avg_high_gp, "
+            "high_volume = excluded.high_volume, avg_low_gp = excluded.avg_low_gp, "
+            "low_volume = excluded.low_volume, collected_at = excluded.collected_at",
+            [
+                (item_id, source, avg_high, high_vol, avg_low, low_vol, collected_at)
+                for item_id, (avg_high, high_vol, avg_low, low_vol) in daily.items()
+            ],
+        )
+        _write_meta(db, {"daily_collected": str(collected_at), "daily_error": ""})
+
+
 def save_sync_error(path: Path, attempted_at: int, message: str) -> None:
     with closing(_ensure_db(path)) as db, db:
         _write_meta(db, {"last_attempt": str(attempted_at), "last_error": message})
@@ -222,7 +285,7 @@ def save_sync_error(path: Path, attempted_at: int, message: str) -> None:
 def known_item_ids(path: Path) -> set[int]:
     if not path.exists():
         return set()
-    with closing(sqlite3.connect(path)) as db:
+    with closing(connect_db(path)) as db:
         exists = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items'"
         ).fetchone()
@@ -243,52 +306,82 @@ def load_live_catalogue(
             source=SOURCE,
             collected=None,
             mapping_collected=None,
+            daily_collected=None,
             last_attempt=None,
             last_error=None,
             now=current,
             threshold=threshold,
             items=[],
         )
-    with closing(sqlite3.connect(path)) as db:
+    with closing(connect_db(path)) as db:
         meta = _read_meta(db)
-        has_items = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items'"
-        ).fetchone()
-        has_quotes = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quotes'"
-        ).fetchone()
-        rows = []
-        if has_items and has_quotes:
+        tables = {
+            row[0]
+            for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        has_items = "items" in tables
+        has_quotes = "quotes" in tables
+        has_daily = "daily_24h" in tables
+        rows: list[tuple[Any, ...]] = []
+        if has_items and has_quotes and has_daily:
             rows = db.execute(
                 "SELECT i.item_id, i.name, q.high_gp, q.high_time, q.low_gp, q.low_time, "
-                "q.collected_at FROM items i LEFT JOIN quotes q ON i.item_id = q.item_id "
+                "q.collected_at, d.avg_high_gp, d.high_volume, d.avg_low_gp, d.low_volume "
+                "FROM items i "
+                "LEFT JOIN quotes q ON i.item_id = q.item_id "
+                "LEFT JOIN daily_24h d ON i.item_id = d.item_id "
+                "ORDER BY i.name COLLATE NOCASE, i.item_id"
+            ).fetchall()
+        elif has_items and has_quotes:
+            rows = db.execute(
+                "SELECT i.item_id, i.name, q.high_gp, q.high_time, q.low_gp, q.low_time, "
+                "q.collected_at, NULL, NULL, NULL, NULL "
+                "FROM items i LEFT JOIN quotes q ON i.item_id = q.item_id "
                 "ORDER BY i.name COLLATE NOCASE, i.item_id"
             ).fetchall()
         elif has_items:
             rows = db.execute(
-                "SELECT item_id, name, NULL, NULL, NULL, NULL, NULL FROM items "
-                "ORDER BY name COLLATE NOCASE, item_id"
+                "SELECT item_id, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL "
+                "FROM items ORDER BY name COLLATE NOCASE, item_id"
             ).fetchall()
     last_error = meta.get("last_error") or None
+    items = []
+    for (
+        item_id,
+        name,
+        high_gp,
+        high_time,
+        low_gp,
+        low_time,
+        q_collected,
+        avg_high,
+        high_vol,
+        avg_low,
+        low_vol,
+    ) in rows:
+        high_q = quote(high_gp, high_time, current, threshold)
+        low_q = quote(low_gp, low_time, current, threshold)
+        items.append(
+            dict(
+                id=item_id,
+                name=name,
+                collected=q_collected,
+                high=high_q,
+                low=low_q,
+                daily=daily_metrics(high_q, low_q, avg_high, high_vol, avg_low, low_vol),
+            )
+        )
     return dict(
         mode="live",
         source=meta.get("source") or SOURCE,
         collected=_int_meta(meta, "last_collected"),
         mapping_collected=_int_meta(meta, "mapping_collected"),
+        daily_collected=_int_meta(meta, "daily_collected"),
         last_attempt=_int_meta(meta, "last_attempt"),
         last_error=last_error,
         now=current,
         threshold=threshold,
-        items=[
-            dict(
-                id=item_id,
-                name=name,
-                collected=q_collected,
-                high=quote(high_gp, high_time, current, threshold),
-                low=quote(low_gp, low_time, current, threshold),
-            )
-            for item_id, name, high_gp, high_time, low_gp, low_time, q_collected in rows
-        ],
+        items=items,
     )
 
 
@@ -307,11 +400,11 @@ def _format_error(exc: Exception) -> str:
     return f"Refresh failed: {exc}"
 
 
-def _mapping_collected(path: Path) -> int | None:
+def _meta_timestamp(path: Path, key: str) -> int | None:
     if not path.exists():
         return None
-    with closing(sqlite3.connect(path)) as db:
-        return _int_meta(_read_meta(db), "mapping_collected")
+    with closing(connect_db(path)) as db:
+        return _int_meta(_read_meta(db), key)
 
 
 def parse_timeseries(
@@ -374,7 +467,7 @@ def load_history(
         raise ValueError(f"Unsupported interval: {interval}")
     rows = []
     if path.exists():
-        with closing(sqlite3.connect(path)) as db:
+        with closing(connect_db(path)) as db:
             exists = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'price_history'"
             ).fetchone()
@@ -462,7 +555,9 @@ def refresh(
     base_url: str = BASE_URL,
     user_agent: str = USER_AGENT,
     mapping_ttl: int = MAPPING_TTL,
+    daily_ttl: int = DAILY_TTL,
     force_mapping: bool = False,
+    force_daily: bool = False,
     now_fn: Callable[[], int] = lambda: int(time.time()),
     opener: Callable[..., Any] = urlopen,
 ) -> dict[str, Any]:
@@ -472,7 +567,7 @@ def refresh(
         attempted_at = now_fn()
         base = base_url.rstrip("/")
         try:
-            cached_mapping = _mapping_collected(path)
+            cached_mapping = _meta_timestamp(path, "mapping_collected")
             has_items = bool(known_item_ids(path))
             need_mapping = (
                 force_mapping
@@ -489,14 +584,6 @@ def refresh(
             latest_payload = fetch_json(f"{base}/latest", user_agent=user_agent, opener=opener)
             latest_quotes = parse_latest(latest_payload)
             save_quotes(path, latest_quotes, attempted_at, source=SOURCE)
-            return {
-                "ok": True,
-                "busy": False,
-                "collected": attempted_at,
-                "updated_quotes": len(latest_quotes),
-                "refreshed_mapping": need_mapping,
-                "error": None,
-            }
         except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError) as e:
             message = _format_error(e)
             try:
@@ -504,5 +591,42 @@ def refresh(
             except sqlite3.Error, OSError:
                 pass
             return {"ok": False, "busy": False, "error": message, "attempted": attempted_at}
+
+        refreshed_daily = False
+        daily_error: str | None = None
+        cached_daily = _meta_timestamp(path, "daily_collected")
+        need_daily = (
+            force_daily or cached_daily is None or (attempted_at - cached_daily) >= daily_ttl
+        )
+        if need_daily:
+            try:
+                daily_payload = fetch_json(f"{base}/24h", user_agent=user_agent, opener=opener)
+                daily_rows = parse_24h(daily_payload)
+                save_daily(path, daily_rows, attempted_at, source=SOURCE)
+                refreshed_daily = True
+            except (
+                HTTPError,
+                URLError,
+                TimeoutError,
+                json.JSONDecodeError,
+                ValueError,
+                OSError,
+            ) as e:
+                daily_error = _format_error(e)
+                try:
+                    with closing(_ensure_db(path)) as db, db:
+                        _write_meta(db, {"daily_error": daily_error})
+                except sqlite3.Error, OSError:
+                    pass
+        return {
+            "ok": True,
+            "busy": False,
+            "collected": attempted_at,
+            "updated_quotes": len(latest_quotes),
+            "refreshed_mapping": need_mapping,
+            "refreshed_daily": refreshed_daily,
+            "daily_error": daily_error,
+            "error": None,
+        }
     finally:
         _refresh_lock.release()
