@@ -50,6 +50,8 @@ const gp = side => side.gp === null ? "Unavailable" : side.gp.toLocaleString("en
 const gpShort = value => value === null || value === undefined ? "—" : value.toLocaleString("en-US");
 const gpSigned = value => value === null || value === undefined ? "—" : (value > 0 ? "+" : "") + value.toLocaleString("en-US");
 const pctShort = value => value === null || value === undefined ? "—" : (value > 0 ? "+" : "") + value.toFixed(1) + "%";
+const signClass = value => value === null || value === undefined ? "" : value > 0 ? "pos" : value < 0 ? "neg" : "";
+const clearActionError = () => { if (!error.textContent.startsWith("Refresh failed:")) error.textContent = ""; };
 const utc = seconds => new Date(seconds * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
 const utcShort = seconds => new Date(seconds * 1000).toISOString().slice(5, 16).replace("T", " ") + " UTC";
 
@@ -377,8 +379,7 @@ function select(item, forceHistory = false) {
       quotes.append(element("small", "High " + gpShort(daily.high_volume) + " · Low " + gpShort(daily.low_volume)));
     }
     const moveLine = element("div", "vs 24h Avg", "line");
-    const moveClass = daily.change_pct === null ? "" : daily.change_pct > 0 ? "pos" : daily.change_pct < 0 ? "neg" : "";
-    moveLine.append(element("b", pctShort(daily.change_pct), moveClass));
+    moveLine.append(element("b", pctShort(daily.change_pct), signClass(daily.change_pct)));
     quotes.append(moveLine);
     const basisLabels = {mid: "Latest mid vs 24h avg", high: "High side only", low: "Low side only"};
     const avgSummary = "24h avg high " + gpShort(daily.avg_high) + " · low " + gpShort(daily.avg_low);
@@ -387,8 +388,7 @@ function select(item, forceHistory = false) {
   const metrics = item.metrics;
   if (metrics) {
     const marginLine = element("div", "Post-tax margin", "line");
-    const mClass = metrics.margin === null ? "" : metrics.margin > 0 ? "pos" : metrics.margin < 0 ? "neg" : "";
-    marginLine.append(element("b", metrics.margin === null ? "Unavailable" : gpSigned(metrics.margin) + " GP", mClass));
+    marginLine.append(element("b", metrics.margin === null ? "Unavailable" : gpSigned(metrics.margin) + " GP", signClass(metrics.margin)));
     quotes.append(marginLine);
     const details = [];
     if (metrics.roi_pct !== null) details.push("ROI " + pctShort(metrics.roi_pct));
@@ -454,7 +454,7 @@ async function toggle(item, star) {
   saving = true;
   try {
     pins = await request("/pins/" + item.id, pins.includes(item.id) ? "DELETE" : "PUT");
-    if (!error.textContent.startsWith("Refresh failed:")) error.textContent = "";
+    clearActionError();
     const focused = document.activeElement;
     const focusedRow = focused.closest("tr");
     const index = [...rows.children].indexOf(focusedRow);
@@ -515,14 +515,11 @@ function render() {
     if (tableView === "margins") {
       const m = item.metrics ? item.metrics.margin : null;
       const r = item.metrics ? item.metrics.roi_pct : null;
-      const mClass = m === null ? "" : m > 0 ? "pos" : m < 0 ? "neg" : "";
-      const rClass = r === null ? "" : r > 0 ? "pos" : r < 0 ? "neg" : "";
-      row.append(pinCell, nameCell, highCell, lowCell, element("td", gpSigned(m), mClass), element("td", pctShort(r), rClass));
+      row.append(pinCell, nameCell, highCell, lowCell, element("td", gpSigned(m), signClass(m)), element("td", pctShort(r), signClass(r)));
     } else {
       const volCell = element("td", gpShort(item.daily ? item.daily.volume : null));
       const chg = item.daily ? item.daily.change_pct : null;
-      const chgClass = chg === null ? "" : chg > 0 ? "pos" : chg < 0 ? "neg" : "";
-      const chgCell = element("td", pctShort(chg), chgClass);
+      const chgCell = element("td", pctShort(chg), signClass(chg));
       row.append(pinCell, nameCell, highCell, lowCell, volCell, chgCell);
     }
     rows.append(row);
@@ -587,13 +584,13 @@ async function triggerRefresh() {
 }
 
 async function start() {
-  await loadCatalogue();
   try {
     pins = await request("/pins");
   } catch {
     error.textContent = "Watchlist unavailable. Check local storage permissions and reload.";
     watch.disabled = true;
   }
+  await loadCatalogue();
   search.oninput = () => { page = 1; render(); };
   refresh.onclick = triggerRefresh;
   alertForm.onsubmit = async ev => {
@@ -612,7 +609,7 @@ async function start() {
         threshold_gp: threshold,
       });
       alertGp.value = "";
-      if (!error.textContent.startsWith("Refresh failed:")) error.textContent = "";
+      clearActionError();
       await loadAlerts();
     } catch {
       error.textContent = "Could not save alert. Check storage and try again.";
@@ -638,7 +635,7 @@ async function start() {
       eventUrl.value = "";
       eventDate.value = "";
       eventDetails.open = false;
-      if (!error.textContent.startsWith("Refresh failed:")) error.textContent = "";
+      clearActionError();
       loadedHistoryKey = "";
       await loadHistory(selectedId);
     } catch {
@@ -694,7 +691,6 @@ async function start() {
       if (selectedId !== null) loadHistory(selectedId);
     };
   }
-  render();
   if (mode === "live") {
     setInterval(() => {
       if (!refreshing && hasLoaded) loadCatalogue().catch(() => {});

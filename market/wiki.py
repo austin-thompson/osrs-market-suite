@@ -23,6 +23,7 @@ VALID_INTERVALS = ("5m", "1h", "6h", "24h")
 HISTORY_TTL = {"5m": 300, "1h": 900, "6h": 3600, "24h": 3600}
 SCHEMA_VERSION = 2
 MAPPING_SCHEMA = "2"
+_FETCH_ERRORS = (HTTPError, URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError)
 
 _refresh_lock = threading.Lock()
 
@@ -83,14 +84,18 @@ def _parse_item_id(raw_id: Any) -> ItemId | None:
     return ItemId(item_id)
 
 
-def parse_latest(payload: Any) -> dict[ItemId, Latest]:
+def _parse_data_map(payload: Any, label: str) -> dict[Any, Any]:
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-        raise ValueError("Latest payload must contain a JSON object under 'data'")
+        raise ValueError(f"{label} payload must contain a JSON object under 'data'")
     version = payload.get("schema", 1)
     if type(version) is not int or version != 1:
-        raise ValueError("Unsupported latest prices schema")
+        raise ValueError(f"Unsupported {label.lower()} prices schema")
+    return payload["data"]
+
+
+def parse_latest(payload: Any) -> dict[ItemId, Latest]:
     quotes: dict[ItemId, Latest] = {}
-    for raw_id, entry in payload["data"].items():
+    for raw_id, entry in _parse_data_map(payload, "Latest").items():
         item_id = _parse_item_id(raw_id)
         if item_id is None or not isinstance(entry, dict):
             continue
@@ -103,13 +108,8 @@ def parse_latest(payload: Any) -> dict[ItemId, Latest]:
 
 
 def parse_24h(payload: Any) -> dict[ItemId, Daily]:
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-        raise ValueError("24h payload must contain a JSON object under 'data'")
-    version = payload.get("schema", 1)
-    if type(version) is not int or version != 1:
-        raise ValueError("Unsupported 24h prices schema")
     daily: dict[ItemId, Daily] = {}
-    for raw_id, entry in payload["data"].items():
+    for raw_id, entry in _parse_data_map(payload, "24h").items():
         item_id = _parse_item_id(raw_id)
         if item_id is None or not isinstance(entry, dict):
             continue
@@ -300,6 +300,90 @@ def known_item_ids(path: Path) -> set[int]:
         return {row[0] for row in db.execute("SELECT item_id FROM items")}
 
 
+def _query_live_items(
+    db: sqlite3.Connection,
+    current: int,
+    threshold: int,
+    item_id: int | None = None,
+) -> list[dict[str, Any]]:
+    tables = {
+        row[0]
+        for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    if "items" not in tables:
+        return []
+    has_quotes = "quotes" in tables
+    has_daily = "daily_24h" in tables
+    item_cols = {row[1] for row in db.execute("PRAGMA table_info(items)").fetchall()}
+    limit_col = "i.buy_limit" if "buy_limit" in item_cols else "NULL"
+    quote_cols = (
+        "q.high_gp, q.high_time, q.low_gp, q.low_time, q.collected_at"
+        if has_quotes
+        else "NULL, NULL, NULL, NULL, NULL"
+    )
+    daily_cols = (
+        "d.avg_high_gp, d.high_volume, d.avg_low_gp, d.low_volume"
+        if has_daily
+        else "NULL, NULL, NULL, NULL"
+    )
+    joins = []
+    if has_quotes:
+        joins.append("LEFT JOIN quotes q ON i.item_id = q.item_id")
+    if has_daily:
+        joins.append("LEFT JOIN daily_24h d ON i.item_id = d.item_id")
+    where = "WHERE i.item_id = ? " if item_id is not None else ""
+    params: tuple[Any, ...] = (item_id,) if item_id is not None else ()
+    sql = (
+        f"SELECT i.item_id, i.name, {limit_col}, {quote_cols}, {daily_cols} "
+        f"FROM items i {' '.join(joins)} {where}"
+        "ORDER BY i.name COLLATE NOCASE, i.item_id"
+    )
+    items = []
+    for (
+        row_id,
+        name,
+        buy_limit,
+        high_gp,
+        high_time,
+        low_gp,
+        low_time,
+        q_collected,
+        avg_high,
+        high_vol,
+        avg_low,
+        low_vol,
+    ) in db.execute(sql, params).fetchall():
+        high_q = quote(high_gp, high_time, current, threshold)
+        low_q = quote(low_gp, low_time, current, threshold)
+        items.append(
+            dict(
+                id=row_id,
+                name=name,
+                buy_limit=buy_limit,
+                collected=q_collected,
+                high=high_q,
+                low=low_q,
+                daily=daily_metrics(high_q, low_q, avg_high, high_vol, avg_low, low_vol),
+                metrics=margin_metrics(high_gp, low_gp, buy_limit, row_id),
+            )
+        )
+    return items
+
+
+def load_live_item(
+    path: Path,
+    item_id: int,
+    now: int | None = None,
+    threshold: int = STALE_AFTER,
+) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    current = int(time.time()) if now is None else now
+    with closing(connect_db(path)) as db:
+        items = _query_live_items(db, current, threshold, item_id=item_id)
+    return items[0] if items else None
+
+
 def load_live_catalogue(
     path: Path,
     now: int | None = None,
@@ -321,68 +405,8 @@ def load_live_catalogue(
         )
     with closing(connect_db(path)) as db:
         meta = _read_meta(db)
-        tables = {
-            row[0]
-            for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-        }
-        has_items = "items" in tables
-        has_quotes = "quotes" in tables
-        has_daily = "daily_24h" in tables
-        rows: list[tuple[Any, ...]] = []
-        if has_items:
-            item_cols = {row[1] for row in db.execute("PRAGMA table_info(items)").fetchall()}
-            limit_col = "i.buy_limit" if "buy_limit" in item_cols else "NULL"
-            quote_cols = (
-                "q.high_gp, q.high_time, q.low_gp, q.low_time, q.collected_at"
-                if has_quotes
-                else "NULL, NULL, NULL, NULL, NULL"
-            )
-            daily_cols = (
-                "d.avg_high_gp, d.high_volume, d.avg_low_gp, d.low_volume"
-                if has_daily
-                else "NULL, NULL, NULL, NULL"
-            )
-            joins = []
-            if has_quotes:
-                joins.append("LEFT JOIN quotes q ON i.item_id = q.item_id")
-            if has_daily:
-                joins.append("LEFT JOIN daily_24h d ON i.item_id = d.item_id")
-            sql = (
-                f"SELECT i.item_id, i.name, {limit_col}, {quote_cols}, {daily_cols} "
-                f"FROM items i {' '.join(joins)} "
-                "ORDER BY i.name COLLATE NOCASE, i.item_id"
-            )
-            rows = db.execute(sql).fetchall()
+        items = _query_live_items(db, current, threshold)
     last_error = meta.get("last_error") or None
-    items = []
-    for (
-        item_id,
-        name,
-        buy_limit,
-        high_gp,
-        high_time,
-        low_gp,
-        low_time,
-        q_collected,
-        avg_high,
-        high_vol,
-        avg_low,
-        low_vol,
-    ) in rows:
-        high_q = quote(high_gp, high_time, current, threshold)
-        low_q = quote(low_gp, low_time, current, threshold)
-        items.append(
-            dict(
-                id=item_id,
-                name=name,
-                buy_limit=buy_limit,
-                collected=q_collected,
-                high=high_q,
-                low=low_q,
-                daily=daily_metrics(high_q, low_q, avg_high, high_vol, avg_low, low_vol),
-                metrics=margin_metrics(high_gp, low_gp, buy_limit, item_id),
-            )
-        )
     return dict(
         mode="live",
         source=meta.get("source") or SOURCE,
@@ -558,7 +582,7 @@ def fetch_history(
         buckets = parse_timeseries(payload)
         save_history(path, item_id, interval, buckets, now, source=SOURCE)
         return load_history(path, item_id, interval, start=start, end=end, source=SOURCE)
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError) as e:
+    except _FETCH_ERRORS as e:
         cached["error"] = _format_error(e)
         return cached
 
@@ -601,7 +625,7 @@ def refresh(
             latest_payload = fetch_json(f"{base}/latest", user_agent=user_agent, opener=opener)
             latest_quotes = parse_latest(latest_payload)
             save_quotes(path, latest_quotes, attempted_at, source=SOURCE)
-        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError) as e:
+        except _FETCH_ERRORS as e:
             message = _format_error(e)
             try:
                 save_sync_error(path, attempted_at, message)
@@ -620,14 +644,7 @@ def refresh(
                 daily_rows = parse_24h(daily_payload)
                 save_daily(path, daily_rows, attempted_at, source=SOURCE)
                 refreshed_daily = True
-            except (
-                HTTPError,
-                URLError,
-                TimeoutError,
-                json.JSONDecodeError,
-                ValueError,
-                OSError,
-            ) as e:
+            except _FETCH_ERRORS as e:
                 daily_error = _format_error(e)
                 try:
                     with closing(_ensure_db(path)) as db, db:

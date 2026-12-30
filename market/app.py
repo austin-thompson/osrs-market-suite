@@ -2,8 +2,8 @@ import argparse
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -33,13 +33,19 @@ def _refresh_loop(stop: threading.Event) -> None:
         stop.wait(REFRESH_INTERVAL)
 
 
+@contextmanager
+def _storage(label: str) -> Iterator[None]:
+    try:
+        yield
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, f"{label} storage unavailable") from exc
+
+
 def _known_item_ids(storage_label: str) -> set[int]:
     if OFFLINE:
         return set(ITEMS)
-    try:
+    with _storage(storage_label):
         return wiki.known_item_ids(DATABASE)
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, f"{storage_label} storage unavailable") from exc
 
 
 @asynccontextmanager
@@ -70,10 +76,8 @@ def script() -> FileResponse:
 def snapshot() -> dict[str, Any]:
     if OFFLINE:
         return dict(catalogue(), mode="offline", last_error=None, last_attempt=None)
-    try:
+    with _storage("Catalogue"):
         return wiki.load_live_catalogue(DATABASE)
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Catalogue storage unavailable") from exc
 
 
 @app.post("/refresh")
@@ -99,7 +103,7 @@ def item_history(
         raise HTTPException(404, "Unknown item")
     if OFFLINE:
         return simulated_history(item_id, interval, start=start, end=end)
-    try:
+    with _storage("History"):
         return wiki.fetch_history(
             DATABASE,
             item_id,
@@ -109,15 +113,11 @@ def item_history(
             base_url=WIKI_BASE_URL,
             force=refresh,
         )
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "History storage unavailable") from exc
 
 
 def watchlist(item_id: int | None = None, pinned: bool = False) -> list[int]:
-    try:
+    with _storage("Watchlist"):
         return store.pins(DATABASE, item_id, pinned)
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Watchlist storage unavailable") from exc
 
 
 @app.get("/pins")
@@ -147,13 +147,17 @@ def _current_items_by_id() -> dict[int, dict[str, Any]]:
     return {item["id"]: item for item in snap["items"]}
 
 
+def _current_item(item_id: int) -> dict[str, Any] | None:
+    if OFFLINE:
+        return next((item for item in catalogue()["items"] if item["id"] == item_id), None)
+    return wiki.load_live_item(DATABASE, item_id)
+
+
 @app.get("/alerts")
 def get_alerts() -> dict[str, Any]:
-    try:
+    with _storage("Alert"):
         saved_alerts = store.list_alerts(DATABASE)
         items_by_id = _current_items_by_id()
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Alert storage unavailable") from exc
     evaluated = [evaluate_alert(alert, items_by_id.get(alert["item_id"])) for alert in saved_alerts]
     return {
         "alerts": evaluated,
@@ -167,29 +171,26 @@ def add_alert(body: AlertCreate) -> dict[str, Any]:
         raise HTTPException(400, "threshold_gp must be a positive integer")
     if body.item_id not in _known_item_ids("Alert"):
         raise HTTPException(404, "Unknown item")
-    try:
-        created = store.create_alert(
-            DATABASE,
-            body.item_id,
-            body.side,
-            body.direction,
-            body.threshold_gp,
-            int(time.time()),
-        )
-        items_by_id = _current_items_by_id()
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Alert storage unavailable") from exc
-    return evaluate_alert(created, items_by_id.get(body.item_id))
+    with _storage("Alert"):
+        try:
+            created = store.create_alert(
+                DATABASE,
+                body.item_id,
+                body.side,
+                body.direction,
+                body.threshold_gp,
+                int(time.time()),
+            )
+            item = _current_item(body.item_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    return evaluate_alert(created, item)
 
 
 @app.delete("/alerts/{alert_id}")
 def remove_alert(alert_id: int) -> dict[str, int]:
-    try:
+    with _storage("Alert"):
         deleted = store.delete_alert(DATABASE, alert_id)
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Alert storage unavailable") from exc
     if not deleted:
         raise HTTPException(404, "Alert not found")
     return {"deleted": alert_id}
@@ -207,10 +208,8 @@ class EventCreate(BaseModel):
 def item_events(item_id: int, start: int | None = None, end: int | None = None) -> dict[str, Any]:
     if start is not None and end is not None and start > end:
         raise HTTPException(400, "start must be <= end")
-    try:
+    with _storage("Event"):
         events = store.list_item_events(DATABASE, item_id, start=start, end=end)
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Event storage unavailable") from exc
     return {"item_id": item_id, "events": events}
 
 
@@ -222,28 +221,25 @@ def add_event(body: EventCreate) -> dict[str, Any]:
     for item_id in body.item_ids:
         if item_id not in known:
             raise HTTPException(404, f"Unknown item {item_id}")
-    try:
-        return store.create_event(
-            DATABASE,
-            body.title,
-            body.source_url,
-            body.stage,
-            body.published_at,
-            body.item_ids,
-            int(time.time()),
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Event storage unavailable") from exc
+    with _storage("Event"):
+        try:
+            return store.create_event(
+                DATABASE,
+                body.title,
+                body.source_url,
+                body.stage,
+                body.published_at,
+                body.item_ids,
+                int(time.time()),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.delete("/events/{event_id}")
 def remove_event(event_id: int) -> dict[str, int]:
-    try:
+    with _storage("Event"):
         deleted = store.delete_event(DATABASE, event_id)
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Event storage unavailable") from exc
     if not deleted:
         raise HTTPException(404, "Event not found")
     return {"deleted": event_id}
@@ -251,10 +247,8 @@ def remove_event(event_id: int) -> dict[str, int]:
 
 @app.delete("/events/{event_id}/items/{item_id}")
 def unlink_event(event_id: int, item_id: int) -> dict[str, int]:
-    try:
+    with _storage("Event"):
         removed = store.unlink_event_item(DATABASE, event_id, item_id)
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(503, "Event storage unavailable") from exc
     if not removed:
         raise HTTPException(404, "Event link not found")
     return {"unlinked": item_id, "event_id": event_id}

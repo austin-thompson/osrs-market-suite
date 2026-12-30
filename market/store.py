@@ -9,6 +9,10 @@ VALID_SIDES = ("high", "low")
 VALID_DIRECTIONS = ("above", "below")
 
 
+def _is_int64(value: Any, *, min_value: int = 0) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and min_value <= value < 2**63
+
+
 def connect_db(path: Path, *, writable: bool = False) -> sqlite3.Connection:
     if writable:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,11 +97,7 @@ def create_alert(
         raise ValueError("side must be 'high' or 'low'")
     if direction not in VALID_DIRECTIONS:
         raise ValueError("direction must be 'above' or 'below'")
-    if (
-        isinstance(threshold_gp, bool)
-        or not isinstance(threshold_gp, int)
-        or not 0 < threshold_gp < 2**63
-    ):
+    if not _is_int64(threshold_gp, min_value=1):
         raise ValueError("threshold_gp must be a positive 64-bit integer")
     with closing(connect_db(path, writable=True)) as db, db:
         _ensure_alerts_table(db)
@@ -163,15 +163,9 @@ def create_event(
     clean_url = validate_event_url(source_url)
     if stage not in VALID_EVENT_STAGES:
         raise ValueError(f"stage must be one of {', '.join(VALID_EVENT_STAGES)}")
-    if (
-        isinstance(published_at, bool)
-        or not isinstance(published_at, int)
-        or not 0 <= published_at < 2**63
-    ):
+    if not _is_int64(published_at):
         raise ValueError("published_at must be a non-negative UTC timestamp")
-    unique_items = sorted(
-        {i for i in item_ids if not isinstance(i, bool) and isinstance(i, int) and 0 < i < 2**63}
-    )
+    unique_items = sorted({i for i in item_ids if _is_int64(i, min_value=1)})
     if not unique_items:
         raise ValueError("item_ids must contain at least one valid item ID")
     with closing(connect_db(path, writable=True)) as db, db:
