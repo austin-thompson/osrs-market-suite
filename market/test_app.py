@@ -200,7 +200,11 @@ class StartupTests(unittest.TestCase):
                     while time.monotonic() < deadline:
                         with client.open(url + "/catalogue", timeout=2) as response:
                             cat = json.load(response)
-                        if cat["items"] and cat["collected"] is not None:
+                        if (
+                            cat["items"]
+                            and cat["collected"] is not None
+                            and cat["daily_collected"] is not None
+                        ):
                             break
                         time.sleep(0.1)
                     self.assertEqual(cat["mode"], "live")
