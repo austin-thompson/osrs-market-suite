@@ -137,8 +137,15 @@ def _ensure_events_tables(db: sqlite3.Connection) -> None:
         "stage TEXT NOT NULL CHECK(stage IN ('proposal', 'poll', 'release', 'update')), "
         "published_at INTEGER NOT NULL, "
         "first_seen_at INTEGER NOT NULL, "
+        "summary TEXT NOT NULL DEFAULT '', "
+        "source_label TEXT NOT NULL DEFAULT 'Manual', "
         "UNIQUE(source_url, stage, published_at))"
     )
+    cols = {row[1] for row in db.execute("PRAGMA table_info(events)").fetchall()}
+    if "summary" not in cols:
+        db.execute("ALTER TABLE events ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
+    if "source_label" not in cols:
+        db.execute("ALTER TABLE events ADD COLUMN source_label TEXT NOT NULL DEFAULT 'Manual'")
     db.execute(
         "CREATE TABLE IF NOT EXISTS event_items ("
         "event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE, "
@@ -146,6 +153,14 @@ def _ensure_events_tables(db: sqlite3.Connection) -> None:
         "PRIMARY KEY(event_id, item_id))"
     )
     db.execute("CREATE INDEX IF NOT EXISTS idx_event_items_item ON event_items(item_id)")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS dismissed_event_items ("
+        "item_id INTEGER NOT NULL, "
+        "source_url TEXT NOT NULL, "
+        "stage TEXT NOT NULL, "
+        "published_at INTEGER NOT NULL, "
+        "PRIMARY KEY(item_id, source_url, stage, published_at))"
+    )
 
 
 def create_event(
@@ -156,6 +171,9 @@ def create_event(
     published_at: int,
     item_ids: list[int],
     first_seen_at: int,
+    *,
+    summary: str = "",
+    source_label: str = "Manual",
 ) -> dict[str, Any]:
     clean_title = title.strip()
     if not clean_title or len(clean_title) > 200:
@@ -168,16 +186,32 @@ def create_event(
     unique_items = sorted({i for i in item_ids if _is_int64(i, min_value=1)})
     if not unique_items:
         raise ValueError("item_ids must contain at least one valid item ID")
+    clean_summary = summary.strip()[:280]
+    clean_source = source_label.strip()[:40] or "Manual"
     with closing(connect_db(path, writable=True)) as db, db:
         _ensure_events_tables(db)
         db.execute(
-            "INSERT INTO events (title, source_url, stage, published_at, first_seen_at) "
-            "VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(source_url, stage, published_at) DO UPDATE SET title = excluded.title",
-            (clean_title, clean_url, stage, published_at, first_seen_at),
+            "INSERT INTO events "
+            "(title, source_url, stage, published_at, first_seen_at, summary, source_label) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(source_url, stage, published_at) DO UPDATE SET "
+            "title = excluded.title, "
+            "summary = CASE WHEN excluded.summary != '' THEN excluded.summary "
+            "ELSE events.summary END, "
+            "source_label = excluded.source_label",
+            (
+                clean_title,
+                clean_url,
+                stage,
+                published_at,
+                first_seen_at,
+                clean_summary,
+                clean_source,
+            ),
         )
         row = db.execute(
-            "SELECT id, title, source_url, stage, published_at, first_seen_at "
+            "SELECT id, title, source_url, stage, published_at, first_seen_at, "
+            "summary, source_label "
             "FROM events WHERE source_url = ? AND stage = ? AND published_at = ?",
             (clean_url, stage, published_at),
         ).fetchone()
@@ -186,6 +220,11 @@ def create_event(
         db.executemany(
             "INSERT OR IGNORE INTO event_items (event_id, item_id) VALUES (?, ?)",
             [(event_id, item_id) for item_id in unique_items],
+        )
+        db.executemany(
+            "DELETE FROM dismissed_event_items "
+            "WHERE item_id = ? AND source_url = ? AND stage = ? AND published_at = ?",
+            [(item_id, clean_url, stage, published_at) for item_id in unique_items],
         )
         linked = [
             r[0]
@@ -201,8 +240,86 @@ def create_event(
         stage=row[3],
         published_at=row[4],
         first_seen_at=row[5],
+        summary=row[6],
+        source_label=row[7],
         item_ids=linked,
     )
+
+
+def import_item_events(
+    path: Path,
+    item_id: int,
+    entries: list[dict[str, Any]],
+    first_seen_at: int,
+) -> dict[str, int]:
+    if not _is_int64(item_id, min_value=1):
+        raise ValueError("item_id must be a positive integer")
+    imported = 0
+    skipped_dismissed = 0
+    with closing(connect_db(path, writable=True)) as db, db:
+        _ensure_events_tables(db)
+        dismissed = {
+            (r[0], r[1], int(r[2]))
+            for r in db.execute(
+                "SELECT source_url, stage, published_at FROM dismissed_event_items "
+                "WHERE item_id = ?",
+                (item_id,),
+            ).fetchall()
+        }
+        for entry in entries:
+            clean_title = str(entry.get("title", "")).strip()[:200]
+            if not clean_title:
+                continue
+            try:
+                clean_url = validate_event_url(str(entry.get("source_url", "")))
+            except ValueError:
+                continue
+            stage = str(entry.get("stage", "update"))
+            if stage not in VALID_EVENT_STAGES:
+                stage = "update"
+            published_at = entry.get("published_at")
+            if not _is_int64(published_at):
+                continue
+            if (clean_url, stage, published_at) in dismissed:
+                skipped_dismissed += 1
+                continue
+            clean_summary = str(entry.get("summary", "")).strip()[:280]
+            clean_source = str(entry.get("source_label", "OSRS Wiki")).strip()[:40] or "OSRS Wiki"
+            db.execute(
+                "INSERT INTO events "
+                "(title, source_url, stage, published_at, first_seen_at, summary, source_label) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(source_url, stage, published_at) DO UPDATE SET "
+                "title = excluded.title, "
+                "summary = CASE WHEN excluded.summary != '' THEN excluded.summary "
+                "ELSE events.summary END",
+                (
+                    clean_title,
+                    clean_url,
+                    stage,
+                    published_at,
+                    first_seen_at,
+                    clean_summary,
+                    clean_source,
+                ),
+            )
+            row = db.execute(
+                "SELECT id FROM events WHERE source_url = ? AND stage = ? AND published_at = ?",
+                (clean_url, stage, published_at),
+            ).fetchone()
+            assert row is not None
+            cur = db.execute(
+                "INSERT OR IGNORE INTO event_items (event_id, item_id) VALUES (?, ?)",
+                (int(row[0]), item_id),
+            )
+            if cur.rowcount > 0:
+                imported += 1
+        total_row = db.execute(
+            "SELECT COUNT(*) FROM event_items WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+        total = int(total_row[0]) if total_row is not None else 0
+    return dict(imported=imported, skipped_dismissed=skipped_dismissed, total=total)
 
 
 def list_item_events(
@@ -216,6 +333,8 @@ def list_item_events(
     with closing(connect_db(path)) as db:
         if not table_exists(db, "events"):
             return []
+        cols = {row[1] for row in db.execute("PRAGMA table_info(events)").fetchall()}
+        has_extra = "summary" in cols and "source_label" in cols
         clauses = ["ei.item_id = ?"]
         params: list[Any] = [item_id]
         if start is not None:
@@ -224,9 +343,11 @@ def list_item_events(
         if end is not None:
             clauses.append("e.published_at <= ?")
             params.append(end)
+        extra_cols = ", e.summary, e.source_label" if has_extra else ", '', 'Manual'"
         sql = (
-            "SELECT e.id, e.title, e.source_url, e.stage, e.published_at, e.first_seen_at "
-            "FROM events e JOIN event_items ei ON e.id = ei.event_id WHERE "
+            "SELECT e.id, e.title, e.source_url, e.stage, e.published_at, e.first_seen_at"
+            + extra_cols
+            + " FROM events e JOIN event_items ei ON e.id = ei.event_id WHERE "
             + " AND ".join(clauses)
             + " ORDER BY e.published_at ASC, e.id ASC"
         )
@@ -239,8 +360,19 @@ def list_item_events(
             stage=stage,
             published_at=published_at,
             first_seen_at=first_seen_at,
+            summary=summary,
+            source_label=source_label,
         )
-        for row_id, title, source_url, stage, published_at, first_seen_at in rows
+        for (
+            row_id,
+            title,
+            source_url,
+            stage,
+            published_at,
+            first_seen_at,
+            summary,
+            source_label,
+        ) in rows
     ]
 
 
@@ -250,10 +382,21 @@ def unlink_event_item(path: Path, event_id: int, item_id: int) -> bool:
     with closing(connect_db(path, writable=True)) as db, db:
         if not table_exists(db, "event_items"):
             return False
+        _ensure_events_tables(db)
+        ev = db.execute(
+            "SELECT source_url, stage, published_at FROM events WHERE id = ?",
+            (event_id,),
+        ).fetchone()
         cur = db.execute(
             "DELETE FROM event_items WHERE event_id = ? AND item_id = ?",
             (event_id, item_id),
         )
+        if cur.rowcount > 0 and ev is not None:
+            db.execute(
+                "INSERT OR IGNORE INTO dismissed_event_items "
+                "(item_id, source_url, stage, published_at) VALUES (?, ?, ?, ?)",
+                (item_id, ev[0], ev[1], int(ev[2])),
+            )
         return cur.rowcount > 0
 
 

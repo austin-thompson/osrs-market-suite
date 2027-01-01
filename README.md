@@ -31,7 +31,7 @@ in `~/.osrs-market/market.sqlite3` when present. While open, it refreshes `/mapp
 background and sends a descriptive `User-Agent` header. Switch between **Opportunities**, **Watchlist**, and **Alerts** scopes, toggle **Margins**
 and **Activity** columns, use quick filter chips (`Recent only`, `ROI >= 1%`, `Vol >= 1k`) or
 advanced opportunity filters, review changes since your last check, inspect items with inline
-item sprites, freshness badges, and contextual **Overview / Alerts / Events** tabs, open an
+item sprites, freshness badges, and contextual **Overview / Alerts / Game Updates** tabs (with user-triggered OSRS Wiki change-history imports cached for 7 days), open an
 independent multi-monitor chart window via **Pop out ↗** (`/?item=<id>&popout=1`), or explore
 cached historical average prices and volumes (`5m`, `1h`, `6h`, `24h`) with hover readouts and
 date-range slices (`24H`, `7D`, `30D`, `ALL`). Scope, view, sort, filter, range, and

@@ -57,6 +57,8 @@ const eventUrl = byId("event-url");
 const eventStage = byId("event-stage");
 const eventDate = byId("event-date");
 const eventDetails = byId("event-details");
+const fetchUpdatesBtn = byId("fetch-updates-btn");
+const updatesStatus = byId("updates-status");
 const OFFICIAL_EVENT_HOSTS = new Set([
   "oldschool.runescape.com",
   "secure.runescape.com",
@@ -597,9 +599,11 @@ function isSafeOfficialUrl(raw) {
 
 function renderItemEvents(events, minTs = null, maxTs = null) {
   eventList.replaceChildren();
-  if (tabEvents) tabEvents.textContent = events.length ? "Events (" + events.length + ")" : "Events";
+  if (tabEvents) {
+    tabEvents.textContent = events.length ? "Game Updates (" + events.length + ")" : "Game Updates";
+  }
   if (!events.length) {
-    eventList.append(element("small", "No official events linked to this item."));
+    eventList.append(element("small", "No game updates linked to this item."));
     return;
   }
   for (const ev of events) {
@@ -607,6 +611,7 @@ function renderItemEvents(events, minTs = null, maxTs = null) {
     const row = element("div", "", inRange ? "event-row in-range" : "event-row");
     const info = element("span", "");
     info.append(element("span", ev.stage, "badge stage"));
+    if (ev.source_label) info.append(element("span", ev.source_label, "badge source"));
     if (inRange) info.append(element("span", "in chart", "badge in-chart"));
     info.append(" ");
     if (isSafeOfficialUrl(ev.source_url)) {
@@ -619,16 +624,20 @@ function renderItemEvents(events, minTs = null, maxTs = null) {
       info.append(element("span", ev.title));
     }
     info.append(element("small", utcShort(ev.published_at)));
+    if (ev.summary) {
+      info.append(element("span", ev.summary, "event-summary"));
+    }
     const actions = element("span", "", "actions");
-    const unlink = element("button", "Unlink");
+    const unlink = element("button", "Hide");
     unlink.type = "button";
+    unlink.title = "Hide from this item; won't be re-imported";
     unlink.onclick = async () => {
       try {
         await request("/events/" + ev.id + "/items/" + selectedId, "DELETE");
         loadedHistoryKey = "";
         await loadHistory(selectedId);
       } catch {
-        error.textContent = "Could not unlink event.";
+        error.textContent = "Could not hide update.";
       }
     };
     const del = element("button", "Delete");
@@ -639,7 +648,7 @@ function renderItemEvents(events, minTs = null, maxTs = null) {
         loadedHistoryKey = "";
         await loadHistory(selectedId);
       } catch {
-        error.textContent = "Could not delete event.";
+        error.textContent = "Could not delete update.";
       }
     };
     actions.append(unlink, del);
@@ -835,6 +844,7 @@ async function loadHistory(itemId, force = false) {
 function select(item, forceHistory = false) {
   const prevId = selectedId;
   selectedId = item ? item.id : null;
+  if (updatesStatus && prevId !== selectedId) updatesStatus.textContent = "";
   byId("detail").hidden = !item;
   if (!item) {
     ++historyToken;
@@ -1303,6 +1313,43 @@ async function start() {
       error.textContent = "Could not save alert. Check storage and try again.";
     }
   };
+  if (fetchUpdatesBtn) {
+    fetchUpdatesBtn.onclick = async () => {
+      if (selectedId === null) return;
+      const targetId = selectedId;
+      fetchUpdatesBtn.disabled = true;
+      if (updatesStatus) updatesStatus.textContent = "Fetching game updates…";
+      try {
+        const res = await request("/items/" + targetId + "/updates/fetch", "POST");
+        if (selectedId !== targetId) return;
+        if (!res.ok) {
+          if (updatesStatus) updatesStatus.textContent = res.error || "Could not fetch game updates.";
+        } else if (res.cached) {
+          if (updatesStatus) {
+            updatesStatus.textContent = "Up to date (cached · " + (res.source || "OSRS Wiki") + ")";
+          }
+        } else if (res.imported > 0) {
+          if (updatesStatus) {
+            updatesStatus.textContent =
+              "Imported " + res.imported + " update" + (res.imported === 1 ? "" : "s") +
+              " (" + (res.source || "OSRS Wiki") + ")";
+          }
+        } else {
+          if (updatesStatus) {
+            updatesStatus.textContent = "No new updates found (" + (res.source || "OSRS Wiki") + ")";
+          }
+        }
+        loadedHistoryKey = "";
+        await loadHistory(targetId);
+      } catch {
+        if (selectedId === targetId && updatesStatus) {
+          updatesStatus.textContent = "Could not fetch game updates.";
+        }
+      } finally {
+        fetchUpdatesBtn.disabled = false;
+      }
+    };
+  }
   eventForm.onsubmit = async ev => {
     ev.preventDefault();
     if (selectedId === null) return;

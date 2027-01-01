@@ -53,6 +53,47 @@ BUY_LIMITS: dict[int, int] = {
     554: 50000,
     12926: 8,
 }
+# Simulated offline Game Updates for --offline demonstration and testing.
+OFFLINE_GAME_UPDATES: dict[int, list[dict[str, Any]]] = {
+    12926: [
+        {
+            "title": "Equipment Rebalancing: Ranged Meta",
+            "source_url": "https://oldschool.runescape.wiki/w/Update:Equipment_Rebalancing",
+            "stage": "update",
+            "published_at": NOW - 7200,
+            "summary": "Ranged attack and strength bonuses adjusted for the toxic blowpipe.",
+            "source_label": "Simulated",
+        },
+        {
+            "title": "Game Jam: Charges QoL",
+            "source_url": "https://oldschool.runescape.wiki/w/Update:Game_Jam:_Charges_QoL",
+            "stage": "update",
+            "published_at": NOW - 21600,
+            "summary": "Added a bank item option for managing Zulrah scale charges.",
+            "source_label": "Simulated",
+        },
+    ],
+    11840: [
+        {
+            "title": "Equipment Rebalance Tier Changes",
+            "source_url": "https://oldschool.runescape.wiki/w/Update:Equipment_Rebalance_Tier_Changes",
+            "stage": "update",
+            "published_at": NOW - 14400,
+            "summary": "Reviewed mid-tier melee boot progression and defence requirements.",
+            "source_label": "Simulated",
+        },
+    ],
+    4151: [
+        {
+            "title": "Combat Rebalance",
+            "source_url": "https://oldschool.runescape.wiki/w/Update:Combat_Rebalance",
+            "stage": "update",
+            "published_at": NOW - 10800,
+            "summary": "General melee weapon accuracy and special attack review.",
+            "source_label": "Simulated",
+        },
+    ],
+}
 
 
 def quote(price: int | None, traded: int | None, now: int, threshold: int) -> dict[str, Any]:
