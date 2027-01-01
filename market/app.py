@@ -233,7 +233,9 @@ def item_events(item_id: int, start: int | None = None, end: int | None = None) 
     if start is not None and end is not None and start > end:
         raise HTTPException(400, "start must be <= end")
     with _storage("Event"):
-        events = store.list_item_events(DATABASE, item_id, start=start, end=end)
+        events = store.list_item_events(
+            DATABASE, item_id, start=start, end=end, include_simulated=OFFLINE
+        )
     return {"item_id": item_id, "events": events}
 
 
