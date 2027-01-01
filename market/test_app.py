@@ -441,3 +441,50 @@ class RouteTests(unittest.TestCase):
             self.assertTrue(res["triggered"])
             mock_item.assert_called_once_with(app.DATABASE, 11840)
             mock_catalogue.assert_not_called()
+
+    def test_refresh_loop_survives_storage_error_and_retries(self):
+        import sqlite3
+        from unittest.mock import Mock
+
+        stop = Mock()
+        stop.is_set.side_effect = [False, False, True]
+        with (
+            patch.object(
+                app,
+                "_refresh_once",
+                side_effect=[sqlite3.OperationalError("database is locked"), {"ok": True}],
+            ) as mock_refresh,
+            patch.object(app.logger, "exception") as mock_log,
+        ):
+            app._refresh_loop(stop)
+        self.assertEqual(mock_refresh.call_count, 2)
+        self.assertEqual(stop.wait.call_count, 2)
+        mock_log.assert_called_once()
+
+    def test_get_alerts_empty_and_targeted_live_lookup(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(app, "DATABASE", Path(folder) / "market.sqlite3"),
+            patch.object(app, "OFFLINE", False),
+            patch.object(app.wiki, "load_live_catalogue") as mock_catalogue,
+            patch.object(app.wiki, "load_live_items") as mock_items,
+        ):
+            empty = app.get_alerts()
+            self.assertEqual(empty, {"alerts": [], "triggered_count": 0})
+            mock_catalogue.assert_not_called()
+            mock_items.assert_not_called()
+
+            app.store.create_alert(app.DATABASE, 11840, "high", "above", 160000, 1800000000)
+            mock_items.return_value = [
+                {
+                    "id": 11840,
+                    "name": "Dragon boots",
+                    "high": {"gp": 162300, "status": "Recent"},
+                    "low": {"gp": 157430, "status": "Stale"},
+                }
+            ]
+            res = app.get_alerts()
+            self.assertEqual(res["triggered_count"], 1)
+            self.assertEqual(len(res["alerts"]), 1)
+            mock_items.assert_called_once_with(app.DATABASE, {11840})
+            mock_catalogue.assert_not_called()

@@ -43,7 +43,7 @@ See the [roadmap](ROADMAP.md) for active scope.
 
 ## Verify
 
-Run the same checks as CI (`lint-type-test` and `market`) from `market/`.
+Run the same checks as CI (`lint-type-test` and `market`) from `market/` (Node.js 24+ is used for the frontend regression tests; the Market app runtime itself remains Python-only).
 
 ```powershell
 .venv\Scripts\python -m pip check
@@ -51,6 +51,8 @@ Run the same checks as CI (`lint-type-test` and `market`) from `market/`.
 .venv\Scripts\python -m ruff check .
 .venv\Scripts\python -m mypy wiki.py app.py catalogue.py store.py
 .venv\Scripts\python -m unittest -v
+node --check market.js
+node --test test_market_js.mjs
 ```
 
 Optional repository-local pre-commit guardrails (delegates to `ws guard --staged` when `ws` is on `PATH`, or runs standalone branch and whitespace checks):

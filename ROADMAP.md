@@ -2,9 +2,14 @@
 
 ## Market product
 
-**M4 complete (Post-MVP expansion).** [Run Market](README.md#getting-started) for live OSRS Wiki prices, sortable Activity (`24h Vol`, `vs 24h Avg`) and Margins (`Margin`, `ROI %`) views, pagination, local price alerts, manual official Jagex event markers, 4h buy limits, post-tax margins, and historical price/volume charts.
+**M4 complete (Post-MVP expansion) · v0.5.2 reliability hardened.** [Run Market](README.md#getting-started) for live OSRS Wiki prices, sortable Activity (`24h Vol`, `vs 24h Avg`) and Margins (`Margin`, `ROI %`) views, pagination, local price alerts, manual official Jagex event markers, 4h buy limits, post-tax margins, and historical price/volume charts.
 
-**Next up is real-world use.** Use Market for everyday price checks and let actual friction guide further additions or a second suite tool.
+**Next — v0.6.0 (Everyday usefulness).** Validate through routine price checks and prioritize practical daily workflow improvements:
+- **Watchlist-first experience** — remember view mode, sort state and pagination across visits.
+- **Changes since last visit** — highlight meaningful price and volume movements since the previous check.
+- **Opportunity filtering** — filter by minimum volume, margin, ROI, freshness and capital requirements.
+- **Chart usability** — hover readouts, selectable date ranges and clearer event marker context.
+
 The original simulated chart and sorting demo is available with `git show 00a1805:prototype/index.html`.
 
 | Milestone | Scope | Done when |
@@ -14,16 +19,16 @@ The original simulated chart and sorting demo is available with `git show 00a180
 | M3 · Complete MVP | Historical price and volume charts, sortable market table | Repeated buckets do not inflate volume, overlapping ranges agree, missing values sort last and selecting a row opens the right history |
 | M4 · Post-MVP utility | 24h volume & `vs 24h Avg`, local price alerts, manual Jagex event markers, buy limits & post-tax margins | Stale/unknown quotes suppress alerts, official URLs are allowlisted, GE tax rules are isolated and tested, and table views stay compact |
 
-**Later**. After a week of routine use, review whether Market replaces everyday price checks and prioritize the biggest remaining friction before adding new features or starting a second suite tool.
+**Later.** After v0.6.0 and routine personal use, evaluate whether Market fully replaces everyday price checks before starting a second suite product.
 
 ## Suite roadmap
 
-Only Market is scheduled. Pick the next tool by the first recurring need. These are alternatives, not sequential phases.
+Only Market is currently scheduled. **Portfolio** is the preferred second suite product because it has a clearer initial scope and connects directly to Market quotes; **Intelligence** and **Research** are deferred until a concrete need justifies their larger scope.
 
-| Candidate | Start when | Smallest useful connection |
-| --- | --- | --- |
-| Intelligence | Following proposals through release becomes repetitive | Link a dated Jagex event to an item chart. Defer community ingestion until access is approved |
-| Portfolio | Personal cost basis and realized returns matter | Value manually entered holdings from Market quotes. Keep holdings private |
-| Research | A specific hypothesis and baseline can be tested | Replay a dated snapshot using only data available at the time |
+| Candidate | Priority | Start when | Smallest useful connection |
+| --- | --- | --- | --- |
+| Portfolio | Preferred next | Personal cost basis and realized returns matter | Value manually entered holdings from Market quotes. Keep holdings private |
+| Intelligence | Deferred | Following proposals through release becomes repetitive | Link a dated Jagex event to an item chart. Defer community ingestion until access is approved |
+| Research | Deferred | A specific hypothesis and baseline can be tested | Replay a dated snapshot using only data available at the time |
 
 **Considerations**. Keep item IDs, units and UTC timestamps consistent now. Introduce shared code or an exchange format only when a second tool consumes it. See [suite boundaries](docs/adr-0001-suite-boundaries.md), [design and storage](docs/market.md) and [ADR 0005](docs/adr-0005-local-market.md).

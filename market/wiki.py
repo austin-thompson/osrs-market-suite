@@ -2,7 +2,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import closing
 from pathlib import Path
 from typing import Any, NewType
@@ -270,14 +270,11 @@ def save_daily(
     source: str = SOURCE,
 ) -> None:
     with closing(_ensure_db(path)) as db, db:
+        db.execute("DELETE FROM daily_24h")
         db.executemany(
             "INSERT INTO daily_24h "
             "(item_id, source, avg_high_gp, high_volume, avg_low_gp, low_volume, collected_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(item_id) DO UPDATE SET "
-            "source = excluded.source, avg_high_gp = excluded.avg_high_gp, "
-            "high_volume = excluded.high_volume, avg_low_gp = excluded.avg_low_gp, "
-            "low_volume = excluded.low_volume, collected_at = excluded.collected_at",
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
                 (item_id, source, avg_high, high_vol, avg_low, low_vol, collected_at)
                 for item_id, (avg_high, high_vol, avg_low, low_vol) in daily.items()
@@ -304,8 +301,15 @@ def _query_live_items(
     db: sqlite3.Connection,
     current: int,
     threshold: int,
-    item_id: int | None = None,
+    *,
+    item_ids: Collection[int] | None = None,
+    daily_collected: int | None = None,
 ) -> list[dict[str, Any]]:
+    wanted: tuple[int, ...] | None = None
+    if item_ids is not None:
+        wanted = tuple(sorted(set(item_ids)))
+        if not wanted:
+            return []
     tables = {
         row[0]
         for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
@@ -322,17 +326,22 @@ def _query_live_items(
         else "NULL, NULL, NULL, NULL, NULL"
     )
     daily_cols = (
-        "d.avg_high_gp, d.high_volume, d.avg_low_gp, d.low_volume"
+        "d.avg_high_gp, d.high_volume, d.avg_low_gp, d.low_volume, d.collected_at"
         if has_daily
-        else "NULL, NULL, NULL, NULL"
+        else "NULL, NULL, NULL, NULL, NULL"
     )
     joins = []
     if has_quotes:
         joins.append("LEFT JOIN quotes q ON i.item_id = q.item_id")
     if has_daily:
         joins.append("LEFT JOIN daily_24h d ON i.item_id = d.item_id")
-    where = "WHERE i.item_id = ? " if item_id is not None else ""
-    params: tuple[Any, ...] = (item_id,) if item_id is not None else ()
+    if wanted is not None:
+        placeholders = ", ".join("?" for _ in wanted)
+        where = f"WHERE i.item_id IN ({placeholders}) "
+        params: tuple[Any, ...] = wanted
+    else:
+        where = ""
+        params = ()
     sql = (
         f"SELECT i.item_id, i.name, {limit_col}, {quote_cols}, {daily_cols} "
         f"FROM items i {' '.join(joins)} {where}"
@@ -352,7 +361,14 @@ def _query_live_items(
         high_vol,
         avg_low,
         low_vol,
+        d_collected,
     ) in db.execute(sql, params).fetchall():
+        if (
+            daily_collected is not None
+            and d_collected is not None
+            and d_collected < daily_collected
+        ):
+            avg_high = high_vol = avg_low = low_vol = None
         high_q = quote(high_gp, high_time, current, threshold)
         low_q = quote(low_gp, low_time, current, threshold)
         items.append(
@@ -370,17 +386,33 @@ def _query_live_items(
     return items
 
 
+def load_live_items(
+    path: Path,
+    item_ids: Collection[int],
+    now: int | None = None,
+    threshold: int = STALE_AFTER,
+) -> list[dict[str, Any]]:
+    if not item_ids or not path.exists():
+        return []
+    current = int(time.time()) if now is None else now
+    with closing(connect_db(path)) as db:
+        meta = _read_meta(db)
+        return _query_live_items(
+            db,
+            current,
+            threshold,
+            item_ids=item_ids,
+            daily_collected=_int_meta(meta, "daily_collected"),
+        )
+
+
 def load_live_item(
     path: Path,
     item_id: int,
     now: int | None = None,
     threshold: int = STALE_AFTER,
 ) -> dict[str, Any] | None:
-    if not path.exists():
-        return None
-    current = int(time.time()) if now is None else now
-    with closing(connect_db(path)) as db:
-        items = _query_live_items(db, current, threshold, item_id=item_id)
+    items = load_live_items(path, (item_id,), now=now, threshold=threshold)
     return items[0] if items else None
 
 
@@ -397,6 +429,7 @@ def load_live_catalogue(
             collected=None,
             mapping_collected=None,
             daily_collected=None,
+            daily_error=None,
             last_attempt=None,
             last_error=None,
             now=current,
@@ -405,14 +438,16 @@ def load_live_catalogue(
         )
     with closing(connect_db(path)) as db:
         meta = _read_meta(db)
-        items = _query_live_items(db, current, threshold)
+        daily_collected = _int_meta(meta, "daily_collected")
+        items = _query_live_items(db, current, threshold, daily_collected=daily_collected)
     last_error = meta.get("last_error") or None
     return dict(
         mode="live",
         source=meta.get("source") or SOURCE,
         collected=_int_meta(meta, "last_collected"),
         mapping_collected=_int_meta(meta, "mapping_collected"),
-        daily_collected=_int_meta(meta, "daily_collected"),
+        daily_collected=daily_collected,
+        daily_error=meta.get("daily_error") or None,
         last_attempt=_int_meta(meta, "last_attempt"),
         last_error=last_error,
         now=current,
@@ -422,6 +457,8 @@ def load_live_catalogue(
 
 
 def _format_error(exc: Exception) -> str:
+    if isinstance(exc, sqlite3.Error):
+        return f"Local storage error: {exc}"
     if isinstance(exc, HTTPError):
         retry_after = exc.headers.get("Retry-After") if exc.headers else None
         if exc.code == 429 and retry_after:
@@ -625,7 +662,7 @@ def refresh(
             latest_payload = fetch_json(f"{base}/latest", user_agent=user_agent, opener=opener)
             latest_quotes = parse_latest(latest_payload)
             save_quotes(path, latest_quotes, attempted_at, source=SOURCE)
-        except _FETCH_ERRORS as e:
+        except (*_FETCH_ERRORS, sqlite3.Error) as e:
             message = _format_error(e)
             try:
                 save_sync_error(path, attempted_at, message)
@@ -644,7 +681,7 @@ def refresh(
                 daily_rows = parse_24h(daily_payload)
                 save_daily(path, daily_rows, attempted_at, source=SOURCE)
                 refreshed_daily = True
-            except _FETCH_ERRORS as e:
+            except (*_FETCH_ERRORS, sqlite3.Error) as e:
                 daily_error = _format_error(e)
                 try:
                     with closing(_ensure_db(path)) as db, db:
