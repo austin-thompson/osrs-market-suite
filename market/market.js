@@ -10,10 +10,21 @@ const error = byId("error");
 const modeLabel = byId("mode");
 const attribution = byId("attribution");
 const chartSvg = byId("chart");
+const chartHover = byId("chart-hover");
 const historyMeta = byId("history-meta");
 const historyError = byId("history-error");
 const rangeStart = byId("range-start");
 const rangeEnd = byId("range-end");
+const visitBar = byId("visit-bar");
+const visitMovers = byId("visit-movers");
+const markCheckedBtn = byId("mark-checked");
+const filtersSummary = byId("filters-summary");
+const filterMinVol = byId("filter-min-vol");
+const filterMinMargin = byId("filter-min-margin");
+const filterMinRoi = byId("filter-min-roi");
+const filterMaxCapital = byId("filter-max-capital");
+const filterRecentOnly = byId("filter-recent-only");
+const filterClear = byId("filter-clear");
 const pager = byId("pager");
 const perPageSelect = byId("per-page");
 const prevPage = byId("prev-page");
@@ -52,6 +63,12 @@ const gpSigned = value => value === null || value === undefined ? "—" : (value
 const pctShort = value => value === null || value === undefined ? "—" : (value > 0 ? "+" : "") + value.toFixed(1) + "%";
 const signClass = value => value === null || value === undefined ? "" : value > 0 ? "pos" : value < 0 ? "neg" : "";
 const DAILY_STALE_AFTER = 3600;
+const PREFS_KEY = "osrs-market-prefs-v1";
+const VISIT_KEY = "osrs-market-visit-v1";
+const VALID_PAGE_SIZES = new Set([10, 25, 50, 100, 250]);
+const VALID_INTERVALS = new Set(["5m", "1h", "6h", "24h"]);
+const CHART_RANGES = {all: null, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400};
+const DEFAULT_HOVER_HINT = "Hover chart to inspect bucket prices, volume, and events.";
 const clearActionError = () => {
   if (!error.textContent.startsWith("Refresh failed:") && !error.textContent.startsWith("24h metrics refresh failed:")) {
     error.textContent = "";
@@ -69,11 +86,314 @@ function formatAge(seconds) {
 }
 
 let items = [], pins = [], alerts = [], alertsUnavailable = false, selectedId = null, onlyPinned = false, saving = false, refreshing = false;
+let scopeSetByUser = false;
 let tableView = "activity"; // "activity" | "margins"
 let mode = "offline", lastError = null, dailyCollected = null, dailyError = null, catalogueNow = null, hasLoaded = false;
 let sortKey = null, sortDir = 0; // 0 = none, 1 = asc, -1 = desc
-let interval = "1h", historyToken = 0, loadedHistoryKey = "";
+let interval = "1h", chartRange = "all", historyToken = 0, loadedHistoryKey = "";
+let lastHistory = null, lastItemEvents = [];
 let page = 1, pageSize = Number(perPageSelect.value) || 10;
+let filters = {minVolume: null, minMargin: null, minRoi: null, maxCapital: null, recentOnly: false};
+let lastVisitBaseline = null;
+let visitInitialized = false;
+
+function storageGet(key) {
+  try {
+    const raw = globalThis.localStorage?.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key, value) {
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore quota or privacy-mode storage errors.
+  }
+}
+
+function parseOptionalNumber(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+  const num = Number(text);
+  return Number.isFinite(num) ? num : null;
+}
+
+function loadPreferences() {
+  const saved = storageGet(PREFS_KEY);
+  if (!saved || typeof saved !== "object") return;
+  if (typeof saved.onlyPinned === "boolean") {
+    onlyPinned = saved.onlyPinned;
+    scopeSetByUser = true;
+  }
+  if (saved.tableView === "activity" || saved.tableView === "margins") {
+    tableView = saved.tableView;
+  }
+  if (saved.sortKey && Object.prototype.hasOwnProperty.call(SORT_COLUMNS, saved.sortKey)) {
+    sortKey = saved.sortKey;
+    sortDir = saved.sortDir === 1 || saved.sortDir === -1 ? saved.sortDir : 0;
+    if (
+      !sortDir ||
+      (tableView === "activity" && (sortKey === "margin" || sortKey === "roi")) ||
+      (tableView === "margins" && (sortKey === "volume" || sortKey === "change"))
+    ) {
+      sortKey = null;
+      sortDir = 0;
+    }
+  }
+  if (VALID_PAGE_SIZES.has(Number(saved.pageSize))) {
+    pageSize = Number(saved.pageSize);
+  }
+  if (VALID_INTERVALS.has(saved.interval)) {
+    interval = saved.interval;
+  }
+  if (saved.chartRange && Object.prototype.hasOwnProperty.call(CHART_RANGES, saved.chartRange)) {
+    chartRange = saved.chartRange;
+  }
+  if (saved.filters && typeof saved.filters === "object") {
+    filters = {
+      minVolume: parseOptionalNumber(saved.filters.minVolume),
+      minMargin: parseOptionalNumber(saved.filters.minMargin),
+      minRoi: parseOptionalNumber(saved.filters.minRoi),
+      maxCapital: parseOptionalNumber(saved.filters.maxCapital),
+      recentOnly: Boolean(saved.filters.recentOnly),
+    };
+  }
+}
+
+function savePreferences() {
+  const payload = {
+    tableView,
+    sortKey,
+    sortDir,
+    pageSize,
+    interval,
+    chartRange,
+    filters,
+  };
+  if (scopeSetByUser) payload.onlyPinned = onlyPinned;
+  storageSet(PREFS_KEY, payload);
+}
+
+function countActiveFilters(f = filters) {
+  let n = 0;
+  if (f.minVolume !== null) n += 1;
+  if (f.minMargin !== null) n += 1;
+  if (f.minRoi !== null) n += 1;
+  if (f.maxCapital !== null) n += 1;
+  if (f.recentOnly) n += 1;
+  return n;
+}
+
+function matchesFilters(item, f = filters) {
+  if (f.minVolume !== null) {
+    const vol = item.daily ? item.daily.volume : null;
+    if (vol === null || vol === undefined || vol < f.minVolume) return false;
+  }
+  if (f.minMargin !== null) {
+    const margin = item.metrics ? item.metrics.margin : null;
+    if (margin === null || margin === undefined || margin < f.minMargin) return false;
+  }
+  if (f.minRoi !== null) {
+    const roi = item.metrics ? item.metrics.roi_pct : null;
+    if (roi === null || roi === undefined || roi < f.minRoi) return false;
+  }
+  if (f.maxCapital !== null) {
+    const buyGp = item.low ? item.low.gp : null;
+    if (buyGp === null || buyGp === undefined || buyGp > f.maxCapital) return false;
+  }
+  if (f.recentOnly) {
+    if (!item.high || item.high.status !== "Recent" || !item.low || item.low.status !== "Recent") {
+      return false;
+    }
+  }
+  return true;
+}
+
+function applyScopeControls() {
+  watch.setAttribute("aria-pressed", onlyPinned);
+  all.setAttribute("aria-pressed", !onlyPinned);
+}
+
+function applyViewControls() {
+  viewActivity.setAttribute("aria-pressed", tableView === "activity");
+  viewMargins.setAttribute("aria-pressed", tableView === "margins");
+  for (const th of document.querySelectorAll(".col-activity")) th.hidden = tableView !== "activity";
+  for (const th of document.querySelectorAll(".col-margins")) th.hidden = tableView !== "margins";
+}
+
+function applyFilterControls() {
+  if (filterMinVol) filterMinVol.value = filters.minVolume === null ? "" : String(filters.minVolume);
+  if (filterMinMargin) filterMinMargin.value = filters.minMargin === null ? "" : String(filters.minMargin);
+  if (filterMinRoi) filterMinRoi.value = filters.minRoi === null ? "" : String(filters.minRoi);
+  if (filterMaxCapital) filterMaxCapital.value = filters.maxCapital === null ? "" : String(filters.maxCapital);
+  if (filterRecentOnly) filterRecentOnly.checked = Boolean(filters.recentOnly);
+  if (filtersSummary) {
+    const active = countActiveFilters(filters);
+    filtersSummary.textContent = active > 0 ? "Filters (" + active + " active)" : "Filters";
+  }
+}
+
+function applyPreferencesToControls() {
+  applyScopeControls();
+  applyViewControls();
+  applyFilterControls();
+  if (perPageSelect) perPageSelect.value = String(pageSize);
+  for (const b of document.querySelectorAll("[data-interval]")) {
+    b.setAttribute("aria-pressed", b.dataset.interval === interval);
+  }
+  for (const b of document.querySelectorAll("[data-range]")) {
+    b.setAttribute("aria-pressed", b.dataset.range === chartRange);
+  }
+}
+
+function buildVisitSnapshot(allItems, nowTs) {
+  const snapItems = {};
+  for (const item of allItems) {
+    snapItems[String(item.id)] = {
+      high: item.high ? item.high.gp : null,
+      low: item.low ? item.low.gp : null,
+      volume: item.daily ? item.daily.volume : null,
+    };
+  }
+  return {savedAt: nowTs, items: snapItems};
+}
+
+function computeVisitDelta(item, prev) {
+  if (!prev || typeof prev !== "object") return null;
+  const highRecent = item.high && item.high.status === "Recent" && item.high.gp !== null;
+  const lowRecent = item.low && item.low.status === "Recent" && item.low.gp !== null;
+  let curPrice = null;
+  let prevPrice = null;
+  if (highRecent && lowRecent && prev.high !== null && prev.low !== null) {
+    curPrice = (item.high.gp + item.low.gp) / 2;
+    prevPrice = (prev.high + prev.low) / 2;
+  } else if (highRecent && prev.high !== null) {
+    curPrice = item.high.gp;
+    prevPrice = prev.high;
+  } else if (lowRecent && prev.low !== null) {
+    curPrice = item.low.gp;
+    prevPrice = prev.low;
+  }
+  let priceDeltaGp = null;
+  let priceDeltaPct = null;
+  if (curPrice !== null && prevPrice !== null && prevPrice > 0) {
+    priceDeltaGp = Math.round(curPrice - prevPrice);
+    priceDeltaPct = ((curPrice - prevPrice) / prevPrice) * 100;
+  }
+  const curVol = item.daily ? item.daily.volume : null;
+  const volumeDeltaPct =
+    curVol !== null && prev.volume !== null && prev.volume > 0 ?
+      ((curVol - prev.volume) / prev.volume) * 100 :
+      null;
+  if (priceDeltaGp === null && volumeDeltaPct === null) return null;
+  return {priceDeltaGp, priceDeltaPct, volumeDeltaPct};
+}
+
+function initVisitBaseline(allItems, nowTs) {
+  if (visitInitialized || !allItems.length) return;
+  visitInitialized = true;
+  const saved = storageGet(VISIT_KEY);
+  if (saved && typeof saved.savedAt === "number" && saved.items && typeof saved.items === "object") {
+    lastVisitBaseline = saved;
+  } else {
+    storageSet(VISIT_KEY, buildVisitSnapshot(allItems, nowTs));
+  }
+}
+
+function persistCurrentVisit() {
+  if (!items.length) return;
+  const nowTs = catalogueNow || Math.floor(Date.now() / 1000);
+  storageSet(VISIT_KEY, buildVisitSnapshot(items, nowTs));
+}
+
+function markChecked() {
+  persistCurrentVisit();
+  lastVisitBaseline = null;
+  render();
+}
+
+function renderVisitBar() {
+  if (!visitBar || !visitMovers) return;
+  if (!lastVisitBaseline || !items.length) {
+    visitBar.hidden = true;
+    visitMovers.replaceChildren();
+    return;
+  }
+  const scoped = pins.length > 0 ? items.filter(i => pins.includes(i.id)) : items;
+  const movers = [];
+  for (const item of scoped) {
+    const delta = computeVisitDelta(item, lastVisitBaseline.items[String(item.id)]);
+    if (!delta) continue;
+    const absPrice = Math.abs(delta.priceDeltaPct ?? 0);
+    const absVol = Math.abs(delta.volumeDeltaPct ?? 0);
+    if (absPrice >= 1.0 || absVol >= 20) {
+      movers.push({item, delta, absPrice, absVol});
+    }
+  }
+  if (!movers.length) {
+    visitBar.hidden = true;
+    visitMovers.replaceChildren();
+    return;
+  }
+  movers.sort((a, b) => (b.absPrice - a.absPrice) || (b.absVol - a.absVol));
+  const top = movers.slice(0, 4);
+  const nowTs = catalogueNow || Math.floor(Date.now() / 1000);
+  const age = Math.max(0, nowTs - lastVisitBaseline.savedAt);
+  visitMovers.replaceChildren();
+  visitMovers.append(element("span", "Since last check (" + formatAge(age) + " ago):"));
+  for (const {item, delta} of top) {
+    const label = delta.priceDeltaPct !== null ?
+      item.name + " " + pctShort(delta.priceDeltaPct) :
+      item.name + " vol " + pctShort(delta.volumeDeltaPct);
+    const cls = "mover-chip " + signClass(delta.priceDeltaPct ?? delta.volumeDeltaPct);
+    const chip = element("button", label, cls.trim());
+    chip.type = "button";
+    chip.onclick = () => select(item);
+    visitMovers.append(chip);
+  }
+  visitBar.hidden = false;
+}
+
+function filterBucketsByRange(buckets, rangeKey = chartRange) {
+  const span = CHART_RANGES[rangeKey];
+  if (!buckets.length || !span) return buckets;
+  const maxTs = buckets[buckets.length - 1].timestamp;
+  const cutoff = maxTs - span;
+  const filtered = buckets.filter(b => b.timestamp >= cutoff);
+  return filtered.length ? filtered : buckets.slice(-1);
+}
+
+function nearestBucketIndex(buckets, minTs, maxTs, ratio) {
+  if (!buckets.length) return -1;
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const targetTs = minTs + clamped * (maxTs - minTs);
+  let bestIdx = 0;
+  let bestDist = Math.abs(buckets[0].timestamp - targetTs);
+  for (let i = 1; i < buckets.length; i += 1) {
+    const dist = Math.abs(buckets[i].timestamp - targetTs);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function formatBucketHover(bucket, nearbyEvents = []) {
+  const parts = [
+    utcShort(bucket.timestamp),
+    "High " + gpShort(bucket.avg_high),
+    "Low " + gpShort(bucket.avg_low),
+    "Vol " + gpShort((bucket.high_volume || 0) + (bucket.low_volume || 0)),
+  ];
+  if (nearbyEvents.length) {
+    parts.push("Event: " + nearbyEvents.map(e => "[" + e.stage + "] " + e.title).join(", "));
+  }
+  return parts.join(" · ");
+}
 
 async function request(path, method = "GET", body = null) {
   const opts = {method, cache: "no-store"};
@@ -182,16 +502,18 @@ function isSafeOfficialUrl(raw) {
   }
 }
 
-function renderItemEvents(events) {
+function renderItemEvents(events, minTs = null, maxTs = null) {
   eventList.replaceChildren();
   if (!events.length) {
     eventList.append(element("small", "No official events linked to this item."));
     return;
   }
   for (const ev of events) {
-    const row = element("div", "", "event-row");
+    const inRange = minTs !== null && maxTs !== null && ev.published_at >= minTs && ev.published_at <= maxTs;
+    const row = element("div", "", inRange ? "event-row in-range" : "event-row");
     const info = element("span", "");
     info.append(element("span", ev.stage, "badge"));
+    if (inRange) info.append(element("span", "in chart", "badge"));
     info.append(" ");
     if (isSafeOfficialUrl(ev.source_url)) {
       const link = element("a", ev.title);
@@ -234,24 +556,35 @@ function renderItemEvents(events) {
 
 function renderChart(history, events = []) {
   chartSvg.replaceChildren();
+  chartSvg.onmousemove = null;
+  chartSvg.onmouseleave = null;
   rangeStart.textContent = "";
   rangeEnd.textContent = "";
+  if (chartHover) chartHover.textContent = DEFAULT_HOVER_HINT;
   historyError.hidden = !history.error;
   historyError.textContent = history.error ? "History refresh failed: " + history.error : "";
 
-  const buckets = history.buckets || [];
+  const allBuckets = history.buckets || [];
+  const buckets = filterBucketsByRange(allBuckets, chartRange);
   if (!buckets.length) {
     chartSvg.append(svgEl("text", {x: 240, y: 110, "text-anchor": "middle", fill: "#a6b8bf", "font-size": 14},
       "No historical buckets available for this interval."));
     historyMeta.textContent = "0 buckets";
+    renderItemEvents(events);
     return;
   }
 
   const prices = [];
   let maxVol = 0;
+  let totalHighVol = 0;
+  let totalLowVol = 0;
+  let hasHighVol = false;
+  let hasLowVol = false;
   for (const b of buckets) {
     if (b.avg_high !== null) prices.push(b.avg_high);
     if (b.avg_low !== null) prices.push(b.avg_low);
+    if (b.high_volume !== null) { totalHighVol += b.high_volume; hasHighVol = true; }
+    if (b.low_volume !== null) { totalLowVol += b.low_volume; hasLowVol = true; }
     const vol = (b.high_volume || 0) + (b.low_volume || 0);
     if (vol > maxVol) maxVol = vol;
   }
@@ -307,10 +640,12 @@ function renderChart(history, events = []) {
     });
   }
 
-  rangeStart.textContent = utcShort(buckets[0].timestamp);
-  rangeEnd.textContent = utcShort(buckets[buckets.length - 1].timestamp);
+  rangeStart.textContent = utcShort(minTs);
+  rangeEnd.textContent = utcShort(maxTs);
+  const inRangeEvents = [];
   for (const ev of events) {
     if (ev.published_at < minTs || ev.published_at > maxTs) continue;
+    inRangeEvents.push(ev);
     const x = xForTs(ev.published_at).toFixed(1);
     const group = svgEl("g");
     group.append(svgEl("title", ev.stage + " · " + ev.title + " · " + utcShort(ev.published_at)));
@@ -319,13 +654,51 @@ function renderChart(history, events = []) {
       stroke: "#ffcf78", "stroke-width": 1.2, "stroke-dasharray": "3 3",
     }));
     group.append(svgEl("circle", {cx: x, cy: priceTop - 4, r: 3.5, fill: "#ffcf78"}));
+    group.append(svgEl("text", {
+      x, y: priceTop - 9, "text-anchor": "middle", fill: "#ffcf78", "font-size": 9,
+    }, ev.stage.slice(0, 1).toUpperCase()));
     chartSvg.append(group);
   }
+
+  const crosshair = svgEl("line", {
+    x1: 0, y1: priceTop, x2: 0, y2: volTop + volH,
+    stroke: "#eff3ef", "stroke-width": 1, "stroke-dasharray": "2 2",
+  });
+  crosshair.hidden = true;
+  chartSvg.append(crosshair);
+
+  const stepSeconds = buckets.length > 1 ?
+    Math.max(1, Math.round(tsSpan / (buckets.length - 1))) :
+    3600;
+  chartSvg.onmousemove = ev => {
+    if (!chartSvg.getBoundingClientRect) return;
+    const rect = chartSvg.getBoundingClientRect();
+    if (!rect.width) return;
+    const svgX = ((ev.clientX - rect.left) / rect.width) * 480;
+    const idx = nearestBucketIndex(buckets, minTs, maxTs, svgX / plotW);
+    if (idx < 0) return;
+    const b = buckets[idx];
+    const x = xFor(idx).toFixed(1);
+    crosshair.setAttribute("x1", x);
+    crosshair.setAttribute("x2", x);
+    crosshair.hidden = false;
+    const nearby = inRangeEvents.filter(e => Math.abs(e.published_at - b.timestamp) <= stepSeconds);
+    if (chartHover) chartHover.textContent = formatBucketHover(b, nearby);
+  };
+  chartSvg.onmouseleave = () => {
+    crosshair.hidden = true;
+    if (chartHover) chartHover.textContent = DEFAULT_HOVER_HINT;
+  };
+
+  renderItemEvents(events, minTs, maxTs);
   const parts = [
     buckets.length + (buckets.length === 1 ? " bucket" : " buckets"),
-    "High vol " + gpShort(history.total_high_volume),
-    "Low vol " + gpShort(history.total_low_volume),
+    "High vol " + gpShort(hasHighVol ? totalHighVol : null),
+    "Low vol " + gpShort(hasLowVol ? totalLowVol : null),
   ];
+  if (inRangeEvents.length) {
+    parts.push(inRangeEvents.length + (inRangeEvents.length === 1 ? " event in range" : " events in range"));
+  }
   if (history.collected !== null) parts.push("Cached " + utcShort(history.collected));
   historyMeta.textContent = parts.join(" · ");
 }
@@ -349,11 +722,13 @@ async function loadHistory(itemId, force = false) {
     ]);
     if (token !== historyToken || selectedId !== itemId || interval !== requestedInterval) return;
     loadedHistoryKey = key;
-    const itemEvents = evData.events || [];
-    renderChart(history, itemEvents);
-    renderItemEvents(itemEvents);
+    lastHistory = history;
+    lastItemEvents = evData.events || [];
+    renderChart(lastHistory, lastItemEvents);
   } catch {
     if (token !== historyToken || selectedId !== itemId || interval !== requestedInterval) return;
+    lastHistory = null;
+    lastItemEvents = [];
     chartSvg.replaceChildren();
     eventList.replaceChildren();
     historyMeta.textContent = "";
@@ -369,6 +744,8 @@ function select(item, forceHistory = false) {
   if (!item) {
     ++historyToken;
     loadedHistoryKey = "";
+    lastHistory = null;
+    lastItemEvents = [];
     return;
   }
   for (const row of rows.children) {
@@ -436,6 +813,20 @@ function select(item, forceHistory = false) {
     quotes.append(element("small", details.join(" · ")));
     if (metrics.margin !== null && (item.high.status !== "Recent" || item.low.status !== "Recent")) {
       quotes.append(element("small", "Margin uses non-recent quote(s) — check side freshness.", "Stale"));
+    }
+  }
+  if (lastVisitBaseline) {
+    const delta = computeVisitDelta(item, lastVisitBaseline.items[String(item.id)]);
+    if (delta) {
+      const visitLine = element("div", "Since last check", "line");
+      const primary = delta.priceDeltaGp !== null ?
+        gpSigned(delta.priceDeltaGp) + " GP (" + pctShort(delta.priceDeltaPct) + ")" :
+        "Vol " + pctShort(delta.volumeDeltaPct);
+      visitLine.append(element("b", primary, signClass(delta.priceDeltaGp ?? delta.volumeDeltaPct)));
+      quotes.append(visitLine);
+      if (delta.priceDeltaGp !== null && delta.volumeDeltaPct !== null) {
+        quotes.append(element("small", "24h volume " + pctShort(delta.volumeDeltaPct)));
+      }
     }
   }
   if (forceHistory || prevId !== item.id || loadedHistoryKey !== item.id + ":" + interval) {
@@ -519,9 +910,12 @@ async function toggle(item, star) {
 }
 
 function render() {
+  renderVisitBar();
   const query = search.value.trim().toLowerCase();
+  const activeFilters = countActiveFilters(filters);
   const matches = items.filter(item => (!onlyPinned || pins.includes(item.id)) &&
-    (!query || String(item.id) === query || item.name.toLowerCase().includes(query)));
+    (!query || String(item.id) === query || item.name.toLowerCase().includes(query)) &&
+    matchesFilters(item, filters));
   if (sortKey && sortDir) {
     matches.sort(compareItems);
   } else if (query && /^\d+$/.test(query)) {
@@ -590,6 +984,8 @@ function render() {
         "Loading live prices from OSRS Wiki. Click Refresh to retry.";
     } else if (onlyPinned && !pins.length) {
       byId("empty").textContent = "No pins yet. Star an item in All items.";
+    } else if (activeFilters > 0) {
+      byId("empty").textContent = "No items match the current filters. Clear filters to see more.";
     } else {
       byId("empty").textContent = "No results. Try another name or item ID.";
     }
@@ -602,6 +998,7 @@ async function loadCatalogue() {
   const data = await request("/catalogue");
   items = data.items;
   updateStatus(data);
+  initVisitBaseline(items, data.now ?? Math.floor(Date.now() / 1000));
   await fetchAlertsState();
   render();
   hasLoaded = true;
@@ -626,15 +1023,48 @@ async function triggerRefresh() {
 }
 
 async function start() {
+  loadPreferences();
   try {
     pins = await request("/pins");
   } catch {
     error.textContent = "Watchlist unavailable. Check local storage permissions and reload.";
     watch.disabled = true;
   }
+  if (!scopeSetByUser && !watch.disabled && pins.length > 0) {
+    onlyPinned = true;
+  }
+  if (watch.disabled) onlyPinned = false;
+  applyPreferencesToControls();
   await loadCatalogue();
   search.oninput = () => { page = 1; render(); };
   refresh.onclick = triggerRefresh;
+  if (markCheckedBtn) markCheckedBtn.onclick = markChecked;
+  const onFilterChange = () => {
+    filters = {
+      minVolume: parseOptionalNumber(filterMinVol?.value),
+      minMargin: parseOptionalNumber(filterMinMargin?.value),
+      minRoi: parseOptionalNumber(filterMinRoi?.value),
+      maxCapital: parseOptionalNumber(filterMaxCapital?.value),
+      recentOnly: Boolean(filterRecentOnly?.checked),
+    };
+    applyFilterControls();
+    savePreferences();
+    page = 1;
+    render();
+  };
+  for (const input of [filterMinVol, filterMinMargin, filterMinRoi, filterMaxCapital]) {
+    if (input) input.oninput = onFilterChange;
+  }
+  if (filterRecentOnly) filterRecentOnly.onchange = onFilterChange;
+  if (filterClear) {
+    filterClear.onclick = () => {
+      filters = {minVolume: null, minMargin: null, minRoi: null, maxCapital: null, recentOnly: false};
+      applyFilterControls();
+      savePreferences();
+      page = 1;
+      render();
+    };
+  }
   alertForm.onsubmit = async ev => {
     ev.preventDefault();
     if (selectedId === null) return;
@@ -687,6 +1117,7 @@ async function start() {
   perPageSelect.onchange = () => {
     pageSize = Number(perPageSelect.value) || 10;
     page = 1;
+    savePreferences();
     render();
   };
   prevPage.onclick = () => { if (page > 1) { page -= 1; render(); } };
@@ -694,22 +1125,21 @@ async function start() {
   for (const button of [all, watch]) {
     button.onclick = () => {
       onlyPinned = button === watch;
+      scopeSetByUser = true;
       page = 1;
-      watch.setAttribute("aria-pressed", onlyPinned);
-      all.setAttribute("aria-pressed", !onlyPinned);
+      applyScopeControls();
+      savePreferences();
       render();
     };
   }
   for (const button of [viewActivity, viewMargins]) {
     button.onclick = () => {
       tableView = button === viewMargins ? "margins" : "activity";
-      viewActivity.setAttribute("aria-pressed", tableView === "activity");
-      viewMargins.setAttribute("aria-pressed", tableView === "margins");
-      for (const th of document.querySelectorAll(".col-activity")) th.hidden = tableView !== "activity";
-      for (const th of document.querySelectorAll(".col-margins")) th.hidden = tableView !== "margins";
+      applyViewControls();
       if (tableView === "activity" && (sortKey === "margin" || sortKey === "roi")) { sortKey = null; sortDir = 0; }
       if (tableView === "margins" && (sortKey === "volume" || sortKey === "change")) { sortKey = null; sortDir = 0; }
       page = 1;
+      savePreferences();
       render();
     };
   }
@@ -721,6 +1151,7 @@ async function start() {
       else if (sortDir === 1) sortDir = -1;
       else { sortKey = null; sortDir = 0; }
       page = 1;
+      savePreferences();
       render();
     };
   }
@@ -730,8 +1161,27 @@ async function start() {
       for (const b of document.querySelectorAll("[data-interval]")) {
         b.setAttribute("aria-pressed", b === button);
       }
+      savePreferences();
       if (selectedId !== null) loadHistory(selectedId);
     };
+  }
+  for (const button of document.querySelectorAll("[data-range]")) {
+    button.onclick = () => {
+      chartRange = button.dataset.range;
+      for (const b of document.querySelectorAll("[data-range]")) {
+        b.setAttribute("aria-pressed", b === button);
+      }
+      savePreferences();
+      if (lastHistory) renderChart(lastHistory, lastItemEvents);
+    };
+  }
+  if (globalThis.addEventListener) {
+    globalThis.addEventListener("beforeunload", persistCurrentVisit);
+  }
+  if (document.addEventListener) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") persistCurrentVisit();
+    });
   }
   if (mode === "live") {
     setInterval(() => {

@@ -96,12 +96,19 @@ function collectText(node) {
   return parts.join(" ");
 }
 
-function createHarness(fetchImpl) {
+function createHarness(fetchImpl, initialStorage = {}) {
   const elements = new Map();
+  const store = new Map(Object.entries(initialStorage));
+  const localStorage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, val) => { store.set(key, String(val)); },
+    removeItem: key => { store.delete(key); },
+  };
   const getEl = id => {
     if (!elements.has(id)) {
       const node = makeNode(id === "per-page" ? "select" : "div");
       if (id === "per-page") node.value = "10";
+      if (id === "chart") node.getBoundingClientRect = () => ({left: 0, width: 480});
       if (id.startsWith("sort-")) {
         const parent = makeNode("th");
         parent.append(node);
@@ -123,7 +130,9 @@ function createHarness(fetchImpl) {
     Object,
     Promise,
     Error,
+    JSON,
     encodeURIComponent,
+    localStorage,
     setInterval: () => 0,
     fetch: fetchImpl,
     document: {
@@ -137,6 +146,7 @@ function createHarness(fetchImpl) {
   vm.runInNewContext(marketJsBody, ctx);
   ctx.__eval = expr => vm.runInContext(expr, ctx);
   ctx.__getEl = getEl;
+  ctx.__storage = store;
   return ctx;
 }
 
@@ -313,4 +323,166 @@ test("isSafeOfficialUrl only allows official HTTPS hosts", () => {
   assert.equal(h.__eval(`isSafeOfficialUrl("http://oldschool.runescape.com/news")`), false);
   assert.equal(h.__eval(`isSafeOfficialUrl("javascript:alert(1)")`), false);
   assert.equal(h.__eval(`isSafeOfficialUrl("https://evil.example/news")`), false);
+});
+
+test("watchlist-first default and persistent preferences survive reload", async () => {
+  const baseFetch = async reqPath => {
+    if (reqPath === "/pins") return {ok: true, json: async () => [4151]};
+    if (reqPath === "/catalogue") {
+      return {ok: true, json: async () => ({
+        mode: "live", source: "OSRS Wiki", collected: 1800000000, daily_collected: 1800000000,
+        daily_error: null, last_error: null, now: 1800000060, threshold: 900,
+        items: [sampleItem(), sampleItem({id: 11840, name: "Dragon boots"})],
+      })};
+    }
+    if (reqPath === "/alerts") return {ok: true, json: async () => ({alerts: [], triggered_count: 0})};
+    if (reqPath.includes("/history")) return {ok: true, json: async () => ({interval: "1h", collected: 1800000000, error: null, buckets: []})};
+    if (reqPath.includes("/events")) return {ok: true, json: async () => ({events: []})};
+    throw new Error("Unexpected request: " + reqPath);
+  };
+
+  // First visit with pins defaults to Watchlist view
+  const h1 = createHarness(baseFetch);
+  await h1.__eval("start()");
+  assert.equal(h1.__eval("onlyPinned"), true);
+  assert.equal(h1.__getEl("watch").getAttribute("aria-pressed"), "true");
+  assert.match(h1.__getEl("count").textContent, /^1 item/);
+
+  // Explicit user preferences persist and reload cleanly
+  const savedPrefs = JSON.stringify({
+    onlyPinned: false,
+    tableView: "margins",
+    sortKey: "roi",
+    sortDir: -1,
+    pageSize: 50,
+    interval: "6h",
+    chartRange: "7d",
+    filters: {minVolume: 500, minMargin: 10000, minRoi: 1.0, maxCapital: 2000000, recentOnly: true},
+  });
+  const h2 = createHarness(baseFetch, {"osrs-market-prefs-v1": savedPrefs});
+  await h2.__eval("start()");
+  assert.equal(h2.__eval("onlyPinned"), false);
+  assert.equal(h2.__eval("tableView"), "margins");
+  assert.equal(h2.__eval("sortKey"), "roi");
+  assert.equal(h2.__eval("sortDir"), -1);
+  assert.equal(h2.__eval("pageSize"), 50);
+  assert.equal(h2.__eval("interval"), "6h");
+  assert.equal(h2.__eval("chartRange"), "7d");
+  assert.equal(h2.__getEl("filters-summary").textContent, "Filters (5 active)");
+});
+
+test("changes since last visit highlights movers, ignores stale quotes, and clears on markChecked", async () => {
+  const prevVisit = JSON.stringify({
+    savedAt: 1799990000,
+    items: {
+      "4151": {high: 1400000, low: 1350000, volume: 400},
+      "11840": {high: 100000, low: 95000, volume: 500},
+    },
+  });
+  const h = createHarness(async reqPath => {
+    if (reqPath === "/catalogue") {
+      return {ok: true, json: async () => ({
+        mode: "live", source: "OSRS Wiki", collected: 1800000000, daily_collected: 1800000000,
+        daily_error: null, last_error: null, now: 1800000800, threshold: 900,
+        items: [
+          sampleItem(),
+          sampleItem({
+            id: 11840, name: "Dragon boots",
+            high: {gp: 200000, traded: 1799990000, seconds: 10800, status: "Stale"},
+            low: {gp: 190000, traded: 1799990000, seconds: 10800, status: "Stale"},
+            daily: {volume: 500, high_volume: 250, low_volume: 250, avg_high: 100000, avg_low: 95000, change_pct: null, basis: null},
+          }),
+        ],
+      })};
+    }
+    if (reqPath === "/alerts") return {ok: true, json: async () => ({alerts: [], triggered_count: 0})};
+    if (reqPath.includes("/history")) return {ok: true, json: async () => ({interval: "1h", collected: 1800000000, error: null, buckets: []})};
+    if (reqPath.includes("/events")) return {ok: true, json: async () => ({events: []})};
+    throw new Error("Unexpected request: " + reqPath);
+  }, {"osrs-market-visit-v1": prevVisit});
+
+  await h.__eval("loadCatalogue()");
+  assert.equal(h.__getEl("visit-bar").hidden, false);
+  const barText = collectText(h.__getEl("visit-movers"));
+  assert.match(barText, /Since last check \(3h 0m ago\)/);
+  assert.match(barText, /Abyssal whip \+7\.3%/);
+  assert.doesNotMatch(barText, /Dragon boots/);
+  assert.match(collectText(h.__getEl("quotes")), /Since last check \+100,000 GP \(\+7\.3%\)/);
+
+  h.__eval("markChecked()");
+  assert.equal(h.__getEl("visit-bar").hidden, true);
+  assert.ok(h.__storage.has("osrs-market-visit-v1"));
+});
+
+test("opportunity filtering excludes non-matching items and updates empty state", async () => {
+  const h = createHarness(async reqPath => {
+    if (reqPath === "/catalogue") {
+      return {ok: true, json: async () => ({
+        mode: "live", source: "OSRS Wiki", collected: 1800000000, daily_collected: 1800000000,
+        daily_error: null, last_error: null, now: 1800000060, threshold: 900,
+        items: [
+          sampleItem(),
+          sampleItem({
+            id: 560, name: "Death rune",
+            high: {gp: 200, traded: 1800000000, seconds: 60, status: "Recent"},
+            low: {gp: 190, traded: 1800000000, seconds: 60, status: "Stale"},
+            daily: {volume: 50000, high_volume: 25000, low_volume: 25000, avg_high: 195, avg_low: 185, change_pct: 2.5, basis: "high"},
+            metrics: {tax: 4, tax_exempt: false, tax_capped: false, margin: 6, roi_pct: 3.16, max_profit: 150000},
+          }),
+        ],
+      })};
+    }
+    if (reqPath === "/alerts") return {ok: true, json: async () => ({alerts: [], triggered_count: 0})};
+    if (reqPath.includes("/history")) return {ok: true, json: async () => ({interval: "1h", collected: 1800000000, error: null, buckets: []})};
+    if (reqPath.includes("/events")) return {ok: true, json: async () => ({events: []})};
+    throw new Error("Unexpected request: " + reqPath);
+  });
+
+  await h.__eval("loadCatalogue()");
+  h.__eval(`filters = {minVolume: 500, minMargin: 10000, minRoi: 1.0, maxCapital: 1500000, recentOnly: true}; applyFilterControls(); render();`);
+  assert.match(h.__getEl("count").textContent, /^1 item/);
+  assert.match(collectText(h.__getEl("rows")), /Abyssal whip/);
+  assert.doesNotMatch(collectText(h.__getEl("rows")), /Death rune/);
+
+  h.__eval(`filters.minMargin = 9999999; applyFilterControls(); render();`);
+  assert.match(h.__getEl("empty").textContent, /No items match the current filters/);
+});
+
+test("chart date range filtering, hover readout, and in-range event context", () => {
+  const h = createHarness(async () => {
+    throw new Error("No network expected");
+  });
+  const nowTs = 1800000000;
+  const history = {
+    interval: "1h",
+    collected: nowTs,
+    error: null,
+    buckets: [
+      {timestamp: nowTs - 10 * 86400, avg_high: 1300000, avg_low: 1250000, high_volume: 100, low_volume: 80},
+      {timestamp: nowTs - 12 * 3600, avg_high: 1450000, avg_low: 1400000, high_volume: 200, low_volume: 150},
+      {timestamp: nowTs, avg_high: 1500000, avg_low: 1450000, high_volume: 300, low_volume: 250},
+    ],
+  };
+  const events = [
+    {id: 1, title: "Combat Rebalance", source_url: "https://oldschool.runescape.com/news/1", stage: "update", published_at: nowTs - 12 * 3600},
+    {id: 2, title: "Old Poll", source_url: "https://oldschool.runescape.com/news/2", stage: "poll", published_at: nowTs - 10 * 86400},
+  ];
+
+  h.__eval(`chartRange = "24h";`);
+  h.__eval(`renderChart(${JSON.stringify(history)}, ${JSON.stringify(events)})`);
+  assert.match(h.__getEl("history-meta").textContent, /2 buckets · High vol 500 · Low vol 400 · 1 event in range/);
+  assert.match(collectText(h.__getEl("event-list")), /in chart/);
+
+  // Simulate hovering near the left side of the 24h range (the bucket with Combat Rebalance)
+  h.__getEl("chart").onmousemove({clientX: 10});
+  assert.match(h.__getEl("chart-hover").textContent, /High 1,450,000 · Low 1,400,000 · Vol 350 · Event: \[update\] Combat Rebalance/);
+
+  h.__getEl("chart").onmouseleave();
+  assert.match(h.__getEl("chart-hover").textContent, /Hover chart to inspect/);
+});
+
+test("index.html hides [hidden] flex containers and labels Acknowledge changes", () => {
+  const html = fs.readFileSync(path.join(marketDir, "index.html"), "utf8");
+  assert.match(html, /\[hidden\]\s*\{\s*display:\s*none\s*!important\s*\}/);
+  assert.match(html, /id="mark-checked"[^>]*>Acknowledge changes<\/button>/);
 });
