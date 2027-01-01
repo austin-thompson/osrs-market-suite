@@ -150,8 +150,12 @@ def _ensure_events_tables(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS event_items ("
         "event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE, "
         "item_id INTEGER NOT NULL, "
+        "summary TEXT NOT NULL DEFAULT '', "
         "PRIMARY KEY(event_id, item_id))"
     )
+    ei_cols = {row[1] for row in db.execute("PRAGMA table_info(event_items)").fetchall()}
+    if "summary" not in ei_cols:
+        db.execute("ALTER TABLE event_items ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE INDEX IF NOT EXISTS idx_event_items_item ON event_items(item_id)")
     db.execute(
         "CREATE TABLE IF NOT EXISTS dismissed_event_items ("
@@ -288,18 +292,16 @@ def import_item_events(
             db.execute(
                 "INSERT INTO events "
                 "(title, source_url, stage, published_at, first_seen_at, summary, source_label) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "VALUES (?, ?, ?, ?, ?, '', ?) "
                 "ON CONFLICT(source_url, stage, published_at) DO UPDATE SET "
-                "title = excluded.title, "
-                "summary = CASE WHEN excluded.summary != '' THEN excluded.summary "
-                "ELSE events.summary END",
+                "title = CASE WHEN events.source_label = 'Manual' "
+                "THEN events.title ELSE excluded.title END",
                 (
                     clean_title,
                     clean_url,
                     stage,
                     published_at,
                     first_seen_at,
-                    clean_summary,
                     clean_source,
                 ),
             )
@@ -308,12 +310,26 @@ def import_item_events(
                 (clean_url, stage, published_at),
             ).fetchone()
             assert row is not None
-            cur = db.execute(
-                "INSERT OR IGNORE INTO event_items (event_id, item_id) VALUES (?, ?)",
-                (int(row[0]), item_id),
+            event_id = int(row[0])
+            already_linked = (
+                db.execute(
+                    "SELECT 1 FROM event_items WHERE event_id = ? AND item_id = ?",
+                    (event_id, item_id),
+                ).fetchone()
+                is not None
             )
-            if cur.rowcount > 0:
+            if not already_linked:
+                db.execute(
+                    "INSERT INTO event_items (event_id, item_id, summary) VALUES (?, ?, ?)",
+                    (event_id, item_id, clean_summary),
+                )
                 imported += 1
+            elif clean_summary:
+                db.execute(
+                    "UPDATE event_items SET summary = ? "
+                    "WHERE event_id = ? AND item_id = ? AND summary = ''",
+                    (clean_summary, event_id, item_id),
+                )
         total_row = db.execute(
             "SELECT COUNT(*) FROM event_items WHERE item_id = ?",
             (item_id,),
@@ -327,6 +343,8 @@ def list_item_events(
     item_id: int,
     start: int | None = None,
     end: int | None = None,
+    *,
+    include_simulated: bool = False,
 ) -> list[dict[str, Any]]:
     if not path.exists():
         return []
@@ -334,20 +352,31 @@ def list_item_events(
         if not table_exists(db, "events"):
             return []
         cols = {row[1] for row in db.execute("PRAGMA table_info(events)").fetchall()}
-        has_extra = "summary" in cols and "source_label" in cols
+        ei_cols = {row[1] for row in db.execute("PRAGMA table_info(event_items)").fetchall()}
+        has_event_summary = "summary" in cols
+        has_source_label = "source_label" in cols
+        has_item_summary = "summary" in ei_cols
         clauses = ["ei.item_id = ?"]
         params: list[Any] = [item_id]
+        if not include_simulated and has_source_label:
+            clauses.append("e.source_label != 'Simulated'")
         if start is not None:
             clauses.append("e.published_at >= ?")
             params.append(start)
         if end is not None:
             clauses.append("e.published_at <= ?")
             params.append(end)
-        extra_cols = ", e.summary, e.source_label" if has_extra else ", '', 'Manual'"
+        if has_item_summary and has_event_summary:
+            summary_col = "CASE WHEN ei.summary != '' THEN ei.summary ELSE e.summary END"
+        elif has_event_summary:
+            summary_col = "e.summary"
+        else:
+            summary_col = "''"
+        source_col = "e.source_label" if has_source_label else "'Manual'"
         sql = (
-            "SELECT e.id, e.title, e.source_url, e.stage, e.published_at, e.first_seen_at"
-            + extra_cols
-            + " FROM events e JOIN event_items ei ON e.id = ei.event_id WHERE "
+            "SELECT e.id, e.title, e.source_url, e.stage, e.published_at, e.first_seen_at, "
+            f"{summary_col}, {source_col}"
+            " FROM events e JOIN event_items ei ON e.id = ei.event_id WHERE "
             + " AND ".join(clauses)
             + " ORDER BY e.published_at ASC, e.id ASC"
         )

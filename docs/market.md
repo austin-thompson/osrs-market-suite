@@ -38,14 +38,19 @@ pins and Windows markers, then run the README checks.
   - Historical `/timeseries` requests are on-demand, cached for 5m–60m by interval
     (including empty responses via `history_sync`), and coalesced across concurrent
     callers (single-flight).
-  - Game Updates are user-triggered (`POST /items/{id}/updates/fetch`) from the OSRS
-    Wiki MediaWiki API (`Subject changes` templates), cached for 7 days per item
-    (including empty results via `item_updates_sync`), coalesced across concurrent
-    callers, and respect persistent user hides (`dismissed_event_items`).
-  - Explicit rate limits (`HTTP 429` or `Retry-After` headers) persist a cooldown in
-    `sync_meta` honoured by both background and manual requests. Repeated background
-    failures apply capped exponential backoff (60s base, 900s cap) while preserving
-    cached data.
+  - Game Updates are strictly user-triggered (`POST /items/{id}/updates/fetch`) from the
+    OSRS Wiki MediaWiki API (`action=query`, `Subject changes` templates via `wikitext.py`),
+    cached for 7 days per item (including confirmed missing pages and empty histories via
+    `item_updates_sync`; malformed responses are rejected without caching), coalesced
+    across concurrent callers, and respect persistent user hides (`dismissed_event_items`).
+    Each imported update links back to the OSRS Wiki with explicit source attribution.
+    Background Game Updates collection remains disabled pending explicit Weird Gloop
+    (`#wiki-tech`) confirmation under [Weird Gloop Terms](https://weirdgloop.org/terms).
+  - Explicit rate limits (`HTTP 429` or `Retry-After` headers) honour the full valid
+    provider deadline, preserve the longest active cooldown atomically in `sync_meta`
+    (never shortened by concurrent refreshes), and are enforced across background and
+    manual requests. Repeated background failures apply capped exponential backoff
+    (60s base, 900s cap) while preserving cached data.
   - Every outbound request sends a descriptive `User-Agent`, and offline tests verify
     request budgets, caching, deduplication and backoff.
 

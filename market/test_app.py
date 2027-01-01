@@ -441,6 +441,10 @@ class RouteTests(unittest.TestCase):
                 app.fetch_updates(999999)
             self.assertEqual(raised.exception.status_code, 404)
 
+            # Switching to live mode against the same DB hides Simulated offline updates
+            with patch.object(app, "OFFLINE", False):
+                self.assertEqual(app.item_events(12926)["events"], [])
+
     def test_add_alert_uses_single_item_lookup_in_live_mode(self):
         with (
             tempfile.TemporaryDirectory() as folder,
