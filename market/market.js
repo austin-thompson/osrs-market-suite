@@ -51,7 +51,12 @@ const gpShort = value => value === null || value === undefined ? "—" : value.t
 const gpSigned = value => value === null || value === undefined ? "—" : (value > 0 ? "+" : "") + value.toLocaleString("en-US");
 const pctShort = value => value === null || value === undefined ? "—" : (value > 0 ? "+" : "") + value.toFixed(1) + "%";
 const signClass = value => value === null || value === undefined ? "" : value > 0 ? "pos" : value < 0 ? "neg" : "";
-const clearActionError = () => { if (!error.textContent.startsWith("Refresh failed:")) error.textContent = ""; };
+const DAILY_STALE_AFTER = 3600;
+const clearActionError = () => {
+  if (!error.textContent.startsWith("Refresh failed:") && !error.textContent.startsWith("24h metrics refresh failed:")) {
+    error.textContent = "";
+  }
+};
 const utc = seconds => new Date(seconds * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
 const utcShort = seconds => new Date(seconds * 1000).toISOString().slice(5, 16).replace("T", " ") + " UTC";
 
@@ -63,9 +68,9 @@ function formatAge(seconds) {
   return hours + "h " + mins + "m";
 }
 
-let items = [], pins = [], alerts = [], selectedId = null, onlyPinned = false, saving = false, refreshing = false;
+let items = [], pins = [], alerts = [], alertsUnavailable = false, selectedId = null, onlyPinned = false, saving = false, refreshing = false;
 let tableView = "activity"; // "activity" | "margins"
-let mode = "offline", lastError = null, hasLoaded = false;
+let mode = "offline", lastError = null, dailyCollected = null, dailyError = null, catalogueNow = null, hasLoaded = false;
 let sortKey = null, sortDir = 0; // 0 = none, 1 = asc, -1 = desc
 let interval = "1h", historyToken = 0, loadedHistoryKey = "";
 let page = 1, pageSize = Number(perPageSelect.value) || 10;
@@ -128,6 +133,9 @@ function updateSortButtons() {
 function updateStatus(data) {
   mode = data.mode || "offline";
   lastError = data.last_error || null;
+  dailyCollected = data.daily_collected ?? null;
+  dailyError = data.daily_error || null;
+  catalogueNow = data.now ?? null;
   if (mode === "offline") {
     modeLabel.textContent = "Offline · Simulated prices";
     refresh.hidden = true;
@@ -153,7 +161,14 @@ function updateStatus(data) {
   attribution.replaceChildren("Prices from ", link, " · Fan-made tool, not affiliated with Jagex Ltd.");
   if (lastError) {
     error.textContent = "Refresh failed: " + lastError + (data.collected === null ? "" : " Showing cached prices.");
-  } else if (error.textContent.startsWith("Refresh failed:")) {
+  } else if (dailyError) {
+    const dailyAge = dailyCollected === null ? null : Math.max(0, data.now - dailyCollected);
+    error.textContent = "24h metrics refresh failed: " + dailyError +
+      (dailyAge === null ? "" : " Showing cached 24h data (" + formatAge(dailyAge) + " old).");
+  } else if (
+    error.textContent.startsWith("Refresh failed:") ||
+    error.textContent.startsWith("24h metrics refresh failed:")
+  ) {
     error.textContent = "";
   }
 }
@@ -316,25 +331,29 @@ function renderChart(history, events = []) {
 }
 
 async function loadHistory(itemId, force = false) {
-  const key = itemId + ":" + interval;
-  if (!force && loadedHistoryKey === key) return;
+  const requestedInterval = interval;
+  const key = itemId + ":" + requestedInterval;
+  if (!force && loadedHistoryKey === key) {
+    ++historyToken;
+    return;
+  }
   const token = ++historyToken;
   if (!loadedHistoryKey.startsWith(itemId + ":")) eventList.replaceChildren();
-  historyMeta.textContent = "Loading " + interval + " history…";
+  historyMeta.textContent = "Loading " + requestedInterval + " history…";
   historyError.hidden = true;
   try {
-    const query = "?interval=" + encodeURIComponent(interval) + (force ? "&refresh=1" : "");
+    const query = "?interval=" + encodeURIComponent(requestedInterval) + (force ? "&refresh=1" : "");
     const [history, evData] = await Promise.all([
       request("/items/" + itemId + "/history" + query),
       request("/items/" + itemId + "/events").catch(() => ({events: []})),
     ]);
-    if (token !== historyToken || selectedId !== itemId) return;
+    if (token !== historyToken || selectedId !== itemId || interval !== requestedInterval) return;
     loadedHistoryKey = key;
     const itemEvents = evData.events || [];
     renderChart(history, itemEvents);
     renderItemEvents(itemEvents);
   } catch {
-    if (token !== historyToken) return;
+    if (token !== historyToken || selectedId !== itemId || interval !== requestedInterval) return;
     chartSvg.replaceChildren();
     eventList.replaceChildren();
     historyMeta.textContent = "";
@@ -348,6 +367,7 @@ function select(item, forceHistory = false) {
   selectedId = item ? item.id : null;
   byId("detail").hidden = !item;
   if (!item) {
+    ++historyToken;
     loadedHistoryKey = "";
     return;
   }
@@ -384,6 +404,21 @@ function select(item, forceHistory = false) {
     const basisLabels = {mid: "Latest mid vs 24h avg", high: "High side only", low: "Low side only"};
     const avgSummary = "24h avg high " + gpShort(daily.avg_high) + " · low " + gpShort(daily.avg_low);
     quotes.append(element("small", daily.basis ? basisLabels[daily.basis] + " · " + avgSummary : avgSummary));
+    if (
+      mode === "live" &&
+      dailyCollected !== null &&
+      catalogueNow !== null &&
+      (daily.volume !== null || daily.avg_high !== null || daily.avg_low !== null)
+    ) {
+      const dailyAge = Math.max(0, catalogueNow - dailyCollected);
+      if (dailyError || dailyAge > DAILY_STALE_AFTER) {
+        quotes.append(element(
+          "small",
+          "Cached 24h data · " + formatAge(dailyAge) + " old" + (dailyError ? " (refresh failed)" : ""),
+          "Stale",
+        ));
+      }
+    }
   }
   const metrics = item.metrics;
   if (metrics) {
@@ -412,6 +447,10 @@ function select(item, forceHistory = false) {
 function renderItemAlerts() {
   alertList.replaceChildren();
   if (selectedId === null) return;
+  if (alertsUnavailable) {
+    alertList.append(element("small", "Alerts temporarily unavailable. Trigger badges paused until next sync.", "Stale"));
+    return;
+  }
   const itemAlerts = alerts.filter(a => a.item_id === selectedId);
   if (!itemAlerts.length) {
     alertList.append(element("small", "No alerts set for this item."));
@@ -439,14 +478,20 @@ function renderItemAlerts() {
   }
 }
 
-async function loadAlerts() {
+async function fetchAlertsState() {
   try {
     const data = await request("/alerts");
     alerts = data.alerts || [];
-    render();
+    alertsUnavailable = false;
   } catch {
-    // Non-fatal: keep catalogue usable even if alerts fail.
+    alerts = [];
+    alertsUnavailable = true;
   }
+}
+
+async function loadAlerts() {
+  await fetchAlertsState();
+  render();
 }
 
 async function toggle(item, star) {
@@ -528,7 +573,9 @@ function render() {
     " (showing " + (startIdx + 1).toLocaleString("en-US") + "–" +
     (startIdx + visible.length).toLocaleString("en-US") + ")" : "";
   const triggered = alerts.filter(a => a.triggered).length;
-  const alertNote = triggered > 0 ? " · " + triggered + (triggered === 1 ? " alert triggered" : " alerts triggered") : "";
+  const alertNote = alertsUnavailable ?
+    " · Alerts unavailable" :
+    triggered > 0 ? " · " + triggered + (triggered === 1 ? " alert triggered" : " alerts triggered") : "";
   byId("count").textContent = matches.length.toLocaleString("en-US") +
     (matches.length === 1 ? " item" : " items") + suffix + alertNote;
   pager.hidden = !matches.length;
@@ -555,12 +602,7 @@ async function loadCatalogue() {
   const data = await request("/catalogue");
   items = data.items;
   updateStatus(data);
-  try {
-    const alertData = await request("/alerts");
-    alerts = alertData.alerts || [];
-  } catch {
-    // Non-fatal if alerts endpoint unavailable.
-  }
+  await fetchAlertsState();
   render();
   hasLoaded = true;
 }

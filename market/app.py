@@ -1,8 +1,9 @@
 import argparse
+import logging
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Collection, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +22,7 @@ DATABASE = Path.home() / ".osrs-market" / "market.sqlite3"
 OFFLINE = False
 WIKI_BASE_URL = wiki.BASE_URL
 REFRESH_INTERVAL = wiki.REFRESH_INTERVAL
+logger = logging.getLogger(__name__)
 
 
 def _refresh_once() -> dict[str, Any]:
@@ -29,7 +31,10 @@ def _refresh_once() -> dict[str, Any]:
 
 def _refresh_loop(stop: threading.Event) -> None:
     while not stop.is_set():
-        _refresh_once()
+        try:
+            _refresh_once()
+        except Exception:
+            logger.exception("Background refresh failed")
         stop.wait(REFRESH_INTERVAL)
 
 
@@ -75,7 +80,13 @@ def script() -> FileResponse:
 @app.get("/catalogue")
 def snapshot() -> dict[str, Any]:
     if OFFLINE:
-        return dict(catalogue(), mode="offline", last_error=None, last_attempt=None)
+        return dict(
+            catalogue(),
+            mode="offline",
+            daily_error=None,
+            last_error=None,
+            last_attempt=None,
+        )
     with _storage("Catalogue"):
         return wiki.load_live_catalogue(DATABASE)
 
@@ -142,9 +153,13 @@ class AlertCreate(BaseModel):
     threshold_gp: int
 
 
-def _current_items_by_id() -> dict[int, dict[str, Any]]:
-    snap = catalogue() if OFFLINE else wiki.load_live_catalogue(DATABASE)
-    return {item["id"]: item for item in snap["items"]}
+def _current_items_by_id(item_ids: Collection[int]) -> dict[int, dict[str, Any]]:
+    wanted = set(item_ids)
+    if not wanted:
+        return {}
+    if OFFLINE:
+        return {item["id"]: item for item in catalogue()["items"] if item["id"] in wanted}
+    return {item["id"]: item for item in wiki.load_live_items(DATABASE, wanted)}
 
 
 def _current_item(item_id: int) -> dict[str, Any] | None:
@@ -157,7 +172,9 @@ def _current_item(item_id: int) -> dict[str, Any] | None:
 def get_alerts() -> dict[str, Any]:
     with _storage("Alert"):
         saved_alerts = store.list_alerts(DATABASE)
-        items_by_id = _current_items_by_id()
+        if not saved_alerts:
+            return {"alerts": [], "triggered_count": 0}
+        items_by_id = _current_items_by_id({alert["item_id"] for alert in saved_alerts})
     evaluated = [evaluate_alert(alert, items_by_id.get(alert["item_id"])) for alert in saved_alerts]
     return {
         "alerts": evaluated,

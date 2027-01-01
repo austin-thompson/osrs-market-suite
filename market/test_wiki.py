@@ -234,6 +234,7 @@ class RefreshLifecycleTests(unittest.TestCase):
             after_daily_fail = wiki.load_live_catalogue(db_path, now=1800000260, threshold=900)
             self.assertEqual(after_daily_fail["collected"], 1800000250)
             self.assertEqual(after_daily_fail["daily_collected"], 1800000100)
+            self.assertIn("Timed out", after_daily_fail["daily_error"])
             boots_df = next(i for i in after_daily_fail["items"] if i["id"] == 11840)
             self.assertEqual(boots_df["daily"]["volume"], 800)
 
@@ -304,6 +305,91 @@ class RefreshLifecycleTests(unittest.TestCase):
             single = wiki.load_live_item(db_path, 11840, now=170)
             self.assertEqual(single, upgraded["items"][0])
             self.assertIsNone(wiki.load_live_item(db_path, 999999, now=170))
+
+    def test_daily_refresh_replaces_omitted_items_and_ignores_orphaned_rows(self):
+        import sqlite3
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            wiki.save_mapping(db_path, [(11840, "Dragon boots", 70), (12926, "Blowpipe", 8)], 100)
+            wiki.save_quotes(
+                db_path,
+                {
+                    wiki.ItemId(11840): (wiki.Gold(162300), 100, wiki.Gold(157430), 100),
+                    wiki.ItemId(12926): (wiki.Gold(3200000), 100, wiki.Gold(3100000), 100),
+                },
+                100,
+            )
+            wiki.save_daily(
+                db_path,
+                {
+                    wiki.ItemId(11840): (
+                        wiki.Gold(160000),
+                        wiki.Quantity(500),
+                        wiki.Gold(155000),
+                        wiki.Quantity(300),
+                    ),
+                    wiki.ItemId(12926): (
+                        wiki.Gold(3150000),
+                        wiki.Quantity(120),
+                        wiki.Gold(3050000),
+                        wiki.Quantity(90),
+                    ),
+                },
+                100,
+            )
+            # Subsequent successful 24h update omits 11840: 11840 becomes unavailable, 12926 updates
+            wiki.save_daily(
+                db_path,
+                {
+                    wiki.ItemId(12926): (
+                        wiki.Gold(3160000),
+                        wiki.Quantity(140),
+                        wiki.Gold(3060000),
+                        wiki.Quantity(100),
+                    ),
+                },
+                90000,
+            )
+            cat = wiki.load_live_catalogue(db_path, now=90010, threshold=900)
+            self.assertEqual(cat["daily_collected"], 90000)
+            self.assertIsNone(cat["daily_error"])
+            by_id = {item["id"]: item for item in cat["items"]}
+            self.assertIsNone(by_id[11840]["daily"]["volume"])
+            self.assertIsNone(by_id[11840]["daily"]["change_pct"])
+            self.assertEqual(by_id[12926]["daily"]["volume"], 240)
+
+            # Orphaned older rows in daily_24h are ignored when older than daily_collected
+            with closing(sqlite3.connect(db_path)) as db, db:
+                db.execute(
+                    "INSERT INTO daily_24h VALUES "
+                    "(11840, 'OSRS Wiki', 160000, 500, 155000, 300, 100)"
+                )
+            cat2 = wiki.load_live_catalogue(db_path, now=90010, threshold=900)
+            by_id2 = {item["id"]: item for item in cat2["items"]}
+            self.assertIsNone(by_id2[11840]["daily"]["volume"])
+
+            # Subset loader returns only requested items and ignores empty input
+            subset = wiki.load_live_items(db_path, [12926], now=90010, threshold=900)
+            self.assertEqual([item["id"] for item in subset], [12926])
+            self.assertEqual(wiki.load_live_items(db_path, [], now=90010, threshold=900), [])
+
+    def test_refresh_handles_sqlite_error_without_raising(self):
+        import sqlite3
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            with patch.object(
+                wiki,
+                "_load_refresh_state",
+                side_effect=sqlite3.OperationalError("database is locked"),
+            ):
+                res = wiki.refresh(db_path, now_fn=lambda: 1800000100)
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["busy"])
+            self.assertIn("Local storage error", res["error"])
 
 
 class HistoryTests(unittest.TestCase):
