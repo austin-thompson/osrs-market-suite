@@ -16,6 +16,7 @@ The original simulated chart and sorting demo is available with `git show 00a180
 | M4 · Post-MVP utility | 24h volume & `vs 24h Avg`, local price alerts, manual Jagex event markers, buy limits & post-tax margins | Stale/unknown quotes suppress alerts, official URLs are allowlisted, GE tax rules are isolated and tested, and table views stay compact |
 | M5 · Everyday usefulness | Watchlist-first defaults & persistent preferences, changes since last visit, opportunity filtering, chart hover & date ranges | Preferences survive reload, stale quotes never fabricate visit deltas, filters combine cleanly, and chart hover/ranges/event context are covered by offline JS tests |
 | M6 · UI/UX redesign | Warm charcoal & gold design system, inline item sprites, quick filter chips, Alerts scope, contextual inspector tabs, responsive & multi-monitor pop-out windows | Prototyped 3 directions, preserved zero-dependency architecture and offline safety, and verified all UI flows with Node.js regression tests |
+| M7 · Responsible APIs & Game Updates | Suite-wide [ADR 0006](docs/adr-0006-responsible-api-usage.md), rate-limit & backoff hardening, single-flight & empty-response caching, and user-triggered Game Updates population | Request budgets, `Retry-After` cooldowns, backoff, deduplication and Game Updates imports are covered by offline regression tests |
 
 **Beyond v0.7.0.** Leave subsequent releases unscheduled until v0.7.0 is evaluated in real-world use. **Portfolio** remains the preferred candidate for a second suite product.
 
@@ -29,4 +30,4 @@ Only Market is currently scheduled. **Portfolio** is the preferred second suite 
 | Intelligence | Deferred | Following proposals through release becomes repetitive | Link a dated Jagex event to an item chart. Defer community ingestion until access is approved |
 | Research | Deferred | A specific hypothesis and baseline can be tested | Replay a dated snapshot using only data available at the time |
 
-**Considerations**. Keep item IDs, units and UTC timestamps consistent now. Introduce shared code or an exchange format only when a second tool consumes it. See [suite boundaries](docs/adr-0001-suite-boundaries.md), [design and storage](docs/market.md) and [ADR 0005](docs/adr-0005-local-market.md).
+**Considerations**. Keep item IDs, units and UTC timestamps consistent now. Introduce shared code or an exchange format only when a second tool consumes it. See [suite boundaries](docs/adr-0001-suite-boundaries.md), [design and storage](docs/market.md), [ADR 0005](docs/adr-0005-local-market.md) and [ADR 0006](docs/adr-0006-responsible-api-usage.md).
