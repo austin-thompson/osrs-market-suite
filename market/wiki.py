@@ -19,7 +19,7 @@ from wikitext import parse_mediawiki_wikitext, parse_subject_changes
 SOURCE = "OSRS Wiki"
 BASE_URL = "https://prices.runescape.wiki/api/v1/osrs"
 MEDIAWIKI_API_URL = "https://oldschool.runescape.wiki/api.php"
-USER_AGENT = "osrs-market-suite/0.7 (+https://github.com/austin-thompson/osrs-market-suite)"
+USER_AGENT = "osrs-market-suite/0.8 (+https://github.com/austin-thompson/osrs-market-suite)"
 REQUEST_TIMEOUT = 15
 MAPPING_TTL = 86400
 DAILY_TTL = 3600
