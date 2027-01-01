@@ -480,3 +480,9 @@ test("chart date range filtering, hover readout, and in-range event context", ()
   h.__getEl("chart").onmouseleave();
   assert.match(h.__getEl("chart-hover").textContent, /Hover chart to inspect/);
 });
+
+test("index.html hides [hidden] flex containers and labels Acknowledge changes", () => {
+  const html = fs.readFileSync(path.join(marketDir, "index.html"), "utf8");
+  assert.match(html, /\[hidden\]\s*\{\s*display:\s*none\s*!important\s*\}/);
+  assert.match(html, /id="mark-checked"[^>]*>Acknowledge changes<\/button>/);
+});
