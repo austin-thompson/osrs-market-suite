@@ -25,14 +25,14 @@ REFRESH_INTERVAL = wiki.REFRESH_INTERVAL
 logger = logging.getLogger(__name__)
 
 
-def _refresh_once() -> dict[str, Any]:
-    return wiki.refresh(DATABASE, base_url=WIKI_BASE_URL)
+def _refresh_once(*, respect_backoff: bool = True) -> dict[str, Any]:
+    return wiki.refresh(DATABASE, base_url=WIKI_BASE_URL, respect_backoff=respect_backoff)
 
 
 def _refresh_loop(stop: threading.Event) -> None:
     while not stop.is_set():
         try:
-            _refresh_once()
+            _refresh_once(respect_backoff=True)
         except Exception:
             logger.exception("Background refresh failed")
         stop.wait(REFRESH_INTERVAL)
@@ -95,7 +95,7 @@ def snapshot() -> dict[str, Any]:
 def refresh_now() -> dict[str, Any]:
     if OFFLINE:
         raise HTTPException(409, "Refresh is disabled in offline simulated mode")
-    return _refresh_once()
+    return _refresh_once(respect_backoff=False)
 
 
 @app.get("/items/{item_id}/history")

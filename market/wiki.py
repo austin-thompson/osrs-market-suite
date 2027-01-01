@@ -4,6 +4,8 @@ import threading
 import time
 from collections.abc import Callable, Collection
 from contextlib import closing
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, NewType
 from urllib.error import HTTPError, URLError
@@ -19,13 +21,92 @@ REQUEST_TIMEOUT = 15
 MAPPING_TTL = 86400
 DAILY_TTL = 3600
 REFRESH_INTERVAL = 60
+BACKOFF_BASE = 60
+BACKOFF_MAX = 900
+RETRY_AFTER_CAP = 3600
 VALID_INTERVALS = ("5m", "1h", "6h", "24h")
 HISTORY_TTL = {"5m": 300, "1h": 900, "6h": 3600, "24h": 3600}
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAPPING_SCHEMA = "2"
 _FETCH_ERRORS = (HTTPError, URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError)
 
 _refresh_lock = threading.Lock()
+_history_inflight_lock = threading.Lock()
+_stats_lock = threading.Lock()
+
+
+class _InflightHistory:
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.error: str | None = None
+
+
+_history_inflight: dict[tuple[str, int, str], _InflightHistory] = {}
+_request_stats: dict[str, int] = {
+    "requests": 0,
+    "cache_hits": 0,
+    "deduped_inflight": 0,
+    "backoff_skips": 0,
+    "rate_limits": 0,
+    "errors": 0,
+}
+
+
+def _record_stat(key: str, delta: int = 1) -> None:
+    with _stats_lock:
+        _request_stats[key] = _request_stats.get(key, 0) + delta
+
+
+def get_request_stats() -> dict[str, int]:
+    with _stats_lock:
+        return dict(_request_stats)
+
+
+def reset_request_stats() -> None:
+    with _stats_lock:
+        for key in _request_stats:
+            _request_stats[key] = 0
+
+
+def parse_retry_after(header: str | None, now: int) -> int | None:
+    if not header:
+        return None
+    raw = header.strip()
+    if not raw:
+        return None
+    if raw.isascii() and raw.isdigit():
+        return max(1, min(RETRY_AFTER_CAP, int(raw)))
+    try:
+        dt = parsedate_to_datetime(raw)
+    except TypeError, ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    wait = int(dt.timestamp()) - now
+    return max(1, min(RETRY_AFTER_CAP, wait))
+
+
+def compute_backoff_seconds(failures: int, retry_after: int | None = None) -> int:
+    if retry_after is not None and retry_after > 0:
+        return min(RETRY_AFTER_CAP, retry_after)
+    return min(BACKOFF_MAX, BACKOFF_BASE * (2 ** max(0, failures - 1)))
+
+
+def _close_http_error(exc: Exception) -> None:
+    if isinstance(exc, HTTPError):
+        exc.close()
+
+
+def _rate_limit_wait(exc: Exception, now: int) -> int | None:
+    if not isinstance(exc, HTTPError):
+        return None
+    raw = exc.headers.get("Retry-After") if exc.headers else None
+    parsed = parse_retry_after(raw, now)
+    if exc.code == 429:
+        return parsed if parsed is not None else BACKOFF_BASE
+    if exc.code == 503 and parsed is not None:
+        return parsed
+    return None
 
 
 ItemId = NewType("ItemId", int)
@@ -128,6 +209,7 @@ def fetch_json(
     timeout: int = REQUEST_TIMEOUT,
     opener: Callable[..., Any] = urlopen,
 ) -> Any:
+    _record_stat("requests")
     request = Request(
         url,
         headers={"User-Agent": user_agent, "Accept": "application/json"},
@@ -184,6 +266,15 @@ def _init_schema(db: sqlite3.Connection) -> None:
         cols = {row[1] for row in db.execute("PRAGMA table_info(items)").fetchall()}
         if "buy_limit" not in cols:
             db.execute("ALTER TABLE items ADD COLUMN buy_limit INTEGER")
+    if version < 3:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS history_sync ("
+            "source TEXT NOT NULL, "
+            "item_id INTEGER NOT NULL, "
+            "interval TEXT NOT NULL, "
+            "collected_at INTEGER NOT NULL, "
+            "PRIMARY KEY (source, item_id, interval))"
+        )
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -259,6 +350,9 @@ def save_quotes(
                 "last_collected": str(collected_at),
                 "last_attempt": str(collected_at),
                 "last_error": "",
+                "consecutive_failures": "0",
+                "backoff_until": "",
+                "rate_limited_until": "",
             },
         )
 
@@ -283,9 +377,40 @@ def save_daily(
         _write_meta(db, {"daily_collected": str(collected_at), "daily_error": ""})
 
 
-def save_sync_error(path: Path, attempted_at: int, message: str) -> None:
+def save_sync_error(
+    path: Path,
+    attempted_at: int,
+    message: str,
+    *,
+    consecutive_failures: int | None = None,
+    backoff_until: int | None = None,
+    rate_limited_until: int | None = None,
+) -> None:
+    updates: dict[str, str] = {"last_attempt": str(attempted_at), "last_error": message}
+    if consecutive_failures is not None:
+        updates["consecutive_failures"] = str(consecutive_failures)
+    if backoff_until is not None:
+        updates["backoff_until"] = str(backoff_until)
+    if rate_limited_until is not None:
+        updates["rate_limited_until"] = str(rate_limited_until)
     with closing(_ensure_db(path)) as db, db:
-        _write_meta(db, {"last_attempt": str(attempted_at), "last_error": message})
+        _write_meta(db, updates)
+
+
+def _record_rate_limit(path: Path, until: int, attempted_at: int, message: str) -> None:
+    try:
+        with closing(_ensure_db(path)) as db, db:
+            _write_meta(
+                db,
+                {
+                    "rate_limited_until": str(until),
+                    "backoff_until": str(until),
+                    "last_attempt": str(attempted_at),
+                    "last_error": message,
+                },
+            )
+    except sqlite3.Error, OSError:
+        pass
 
 
 def known_item_ids(path: Path) -> set[int]:
@@ -531,6 +656,13 @@ def save_history(
                 for ts, avg_high, avg_low, high_vol, low_vol in buckets
             ],
         )
+        db.execute(
+            "INSERT INTO history_sync (source, item_id, interval, collected_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(source, item_id, interval) DO UPDATE SET "
+            "collected_at = excluded.collected_at",
+            (source, item_id, interval, collected_at),
+        )
 
 
 def load_history(
@@ -544,6 +676,7 @@ def load_history(
     if interval not in VALID_INTERVALS:
         raise ValueError(f"Unsupported interval: {interval}")
     rows = []
+    sync_collected: int | None = None
     if path.exists():
         with closing(connect_db(path)) as db:
             if table_exists(db, "price_history"):
@@ -562,6 +695,14 @@ def load_history(
                     + " ORDER BY bucket_start ASC"
                 )
                 rows = db.execute(sql, params).fetchall()
+            if table_exists(db, "history_sync"):
+                sync_row = db.execute(
+                    "SELECT collected_at FROM history_sync "
+                    "WHERE source = ? AND item_id = ? AND interval = ?",
+                    (source, item_id, interval),
+                ).fetchone()
+                if sync_row is not None:
+                    sync_collected = int(sync_row[0])
     buckets = [
         dict(
             timestamp=ts,
@@ -572,7 +713,13 @@ def load_history(
         )
         for ts, avg_high, avg_low, high_vol, low_vol, _ in rows
     ]
-    collected = max((r[5] for r in rows), default=None)
+    row_collected = max((r[5] for r in rows), default=None)
+    if row_collected is None:
+        collected = sync_collected
+    elif sync_collected is None:
+        collected = row_collected
+    else:
+        collected = max(row_collected, sync_collected)
     high_vols = [b["high_volume"] for b in buckets if b["high_volume"] is not None]
     low_vols = [b["low_volume"] for b in buckets if b["low_volume"] is not None]
     return dict(
@@ -612,7 +759,34 @@ def fetch_history(
     if all_cached_collected is None and (start is not None or end is not None):
         all_cached_collected = load_history(path, item_id, interval, source=SOURCE)["collected"]
     if not force and all_cached_collected is not None and (now - all_cached_collected) < ttl:
+        _record_stat("cache_hits")
         return cached
+    meta, _ = _load_refresh_state(path)
+    rate_limited_until = _int_meta(meta, "rate_limited_until")
+    if rate_limited_until is not None and now < rate_limited_until:
+        _record_stat("backoff_skips")
+        cached["error"] = f"Rate limited by {SOURCE}; retry after {rate_limited_until - now}s"
+        return cached
+
+    key = (str(path.resolve()), item_id, interval)
+    with _history_inflight_lock:
+        existing = _history_inflight.get(key)
+        if existing is None:
+            flight = _InflightHistory()
+            _history_inflight[key] = flight
+            is_leader = True
+        else:
+            flight = existing
+            is_leader = False
+
+    if not is_leader:
+        _record_stat("deduped_inflight")
+        flight.event.wait()
+        result = load_history(path, item_id, interval, start=start, end=end, source=SOURCE)
+        if flight.error is not None:
+            result["error"] = flight.error
+        return result
+
     url = f"{base_url.rstrip('/')}/timeseries?timestep={interval}&id={item_id}"
     try:
         payload = fetch_json(url, user_agent=user_agent, opener=opener)
@@ -620,8 +794,20 @@ def fetch_history(
         save_history(path, item_id, interval, buckets, now, source=SOURCE)
         return load_history(path, item_id, interval, start=start, end=end, source=SOURCE)
     except _FETCH_ERRORS as e:
-        cached["error"] = _format_error(e)
+        message = _format_error(e)
+        flight.error = message
+        _record_stat("errors")
+        rl_wait = _rate_limit_wait(e, now)
+        _close_http_error(e)
+        if rl_wait is not None:
+            _record_stat("rate_limits")
+            _record_rate_limit(path, now + rl_wait, now, message)
+        cached["error"] = message
         return cached
+    finally:
+        with _history_inflight_lock:
+            _history_inflight.pop(key, None)
+        flight.event.set()
 
 
 def refresh(
@@ -633,6 +819,7 @@ def refresh(
     daily_ttl: int = DAILY_TTL,
     force_mapping: bool = False,
     force_daily: bool = False,
+    respect_backoff: bool = True,
     now_fn: Callable[[], int] = lambda: int(time.time()),
     opener: Callable[..., Any] = urlopen,
 ) -> dict[str, Any]:
@@ -641,8 +828,36 @@ def refresh(
     try:
         attempted_at = now_fn()
         base = base_url.rstrip("/")
+        meta: dict[str, str] = {}
         try:
             meta, has_items = _load_refresh_state(path)
+            rate_limited_until = _int_meta(meta, "rate_limited_until")
+            if rate_limited_until is not None and attempted_at < rate_limited_until:
+                _record_stat("backoff_skips")
+                remaining = rate_limited_until - attempted_at
+                return {
+                    "ok": False,
+                    "busy": False,
+                    "throttled": True,
+                    "retry_after": remaining,
+                    "error": meta.get("last_error")
+                    or f"Rate limited by {SOURCE}; retry after {remaining}s",
+                    "attempted": attempted_at,
+                }
+            if respect_backoff:
+                backoff_until = _int_meta(meta, "backoff_until")
+                if backoff_until is not None and attempted_at < backoff_until:
+                    _record_stat("backoff_skips")
+                    remaining = backoff_until - attempted_at
+                    return {
+                        "ok": False,
+                        "busy": False,
+                        "throttled": True,
+                        "retry_after": remaining,
+                        "error": meta.get("last_error")
+                        or f"Backing off {SOURCE}; retry after {remaining}s",
+                        "attempted": attempted_at,
+                    }
             cached_mapping = _int_meta(meta, "mapping_collected")
             mapping_schema = meta.get("mapping_schema")
             cached_daily = _int_meta(meta, "daily_collected")
@@ -659,16 +874,40 @@ def refresh(
                 )
                 mapping_items = parse_mapping(mapping_payload)
                 save_mapping(path, mapping_items, attempted_at)
+            else:
+                _record_stat("cache_hits")
             latest_payload = fetch_json(f"{base}/latest", user_agent=user_agent, opener=opener)
             latest_quotes = parse_latest(latest_payload)
             save_quotes(path, latest_quotes, attempted_at, source=SOURCE)
         except (*_FETCH_ERRORS, sqlite3.Error) as e:
             message = _format_error(e)
+            _record_stat("errors")
+            failures = (_int_meta(meta, "consecutive_failures") or 0) + 1
+            rl_wait = _rate_limit_wait(e, attempted_at)
+            _close_http_error(e)
+            if rl_wait is not None:
+                _record_stat("rate_limits")
+            wait = compute_backoff_seconds(failures, rl_wait)
+            backoff_until = attempted_at + wait
+            rate_limited_until = attempted_at + rl_wait if rl_wait is not None else None
             try:
-                save_sync_error(path, attempted_at, message)
+                save_sync_error(
+                    path,
+                    attempted_at,
+                    message,
+                    consecutive_failures=failures,
+                    backoff_until=backoff_until,
+                    rate_limited_until=rate_limited_until,
+                )
             except sqlite3.Error, OSError:
                 pass
-            return {"ok": False, "busy": False, "error": message, "attempted": attempted_at}
+            return {
+                "ok": False,
+                "busy": False,
+                "error": message,
+                "attempted": attempted_at,
+                "retry_after": wait,
+            }
 
         refreshed_daily = False
         daily_error: str | None = None
@@ -683,11 +922,19 @@ def refresh(
                 refreshed_daily = True
             except (*_FETCH_ERRORS, sqlite3.Error) as e:
                 daily_error = _format_error(e)
+                _record_stat("errors")
+                rl_wait = _rate_limit_wait(e, attempted_at)
+                _close_http_error(e)
+                if rl_wait is not None:
+                    _record_stat("rate_limits")
+                    _record_rate_limit(path, attempted_at + rl_wait, attempted_at, daily_error)
                 try:
                     with closing(_ensure_db(path)) as db, db:
                         _write_meta(db, {"daily_error": daily_error})
                 except sqlite3.Error, OSError:
                     pass
+        else:
+            _record_stat("cache_hits")
         return {
             "ok": True,
             "busy": False,

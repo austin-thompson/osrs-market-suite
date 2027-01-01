@@ -492,3 +492,222 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(len(res["buckets"]), 1)
             self.assertEqual(res["total_high_volume"], 5)
             self.assertEqual(res["collected"], 1000)
+
+
+class ResponsibleApiTests(unittest.TestCase):
+    def setUp(self):
+        wiki.reset_request_stats()
+
+    def test_parse_retry_after_and_backoff_math(self):
+        self.assertIsNone(wiki.parse_retry_after(None, 1000))
+        self.assertIsNone(wiki.parse_retry_after("   ", 1000))
+        self.assertIsNone(wiki.parse_retry_after("not-a-date", 1000))
+        self.assertEqual(wiki.parse_retry_after("120", 1000), 120)
+        self.assertEqual(wiki.parse_retry_after("0", 1000), 1)
+        self.assertEqual(wiki.parse_retry_after("999999", 1000), wiki.RETRY_AFTER_CAP)
+        # HTTP-date 300s after Thu, 01 Jan 1970 00:00:00 GMT (ts=0) -> ts=300
+        self.assertEqual(
+            wiki.parse_retry_after("Thu, 01 Jan 1970 00:05:00 GMT", 0),
+            300,
+        )
+        self.assertEqual(wiki.compute_backoff_seconds(1), 60)
+        self.assertEqual(wiki.compute_backoff_seconds(2), 120)
+        self.assertEqual(wiki.compute_backoff_seconds(3), 240)
+        self.assertEqual(wiki.compute_backoff_seconds(4), 480)
+        self.assertEqual(wiki.compute_backoff_seconds(5), 900)
+        self.assertEqual(wiki.compute_backoff_seconds(10), 900)
+        self.assertEqual(wiki.compute_backoff_seconds(1, retry_after=180), 180)
+
+    def test_rate_limit_retry_after_enforced_across_refresh_and_history(self):
+        from email.message import Message
+        from urllib.error import HTTPError
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            calls: list[str] = []
+            mode = {"rate_limit": True}
+
+            def opener(req, timeout=15):
+                calls.append(req.full_url)
+                if mode["rate_limit"]:
+                    headers = Message()
+                    headers["Retry-After"] = "180"
+                    raise HTTPError(req.full_url, 429, "Too Many Requests", headers, None)
+                if req.full_url.endswith("/mapping"):
+                    return FakeResponse([{"id": 11840, "name": "Dragon boots", "limit": 70}])
+                if req.full_url.endswith("/latest"):
+                    return FakeResponse({"data": {"11840": {"high": 160000, "highTime": 1000}}})
+                if req.full_url.endswith("/24h"):
+                    return FakeResponse({"data": {}})
+                return FakeResponse({"data": []})
+
+            # First call hits 429 with Retry-After: 180
+            res1 = wiki.refresh(db_path, now_fn=lambda: 1000, opener=opener)
+            self.assertFalse(res1["ok"])
+            self.assertEqual(res1["retry_after"], 180)
+            self.assertEqual(len(calls), 1)
+
+            # During cooldown (t=1060), background, manual, and history calls all skip HTTP
+            mode["rate_limit"] = False
+            res2 = wiki.refresh(db_path, now_fn=lambda: 1060, opener=opener)
+            self.assertFalse(res2["ok"])
+            self.assertTrue(res2.get("throttled"))
+            self.assertEqual(res2["retry_after"], 120)
+
+            res3 = wiki.refresh(db_path, respect_backoff=False, now_fn=lambda: 1060, opener=opener)
+            self.assertFalse(res3["ok"])
+            self.assertTrue(res3.get("throttled"))
+
+            hist = wiki.fetch_history(db_path, 11840, "1h", now_fn=lambda: 1060, opener=opener)
+            self.assertIn("Rate limited", hist["error"])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(wiki.get_request_stats()["backoff_skips"], 3)
+
+            # After cooldown expires (t=1180), requests resume normally
+            res4 = wiki.refresh(db_path, now_fn=lambda: 1180, opener=opener)
+            self.assertTrue(res4["ok"])
+            self.assertGreater(len(calls), 1)
+
+    def test_exponential_backoff_on_repeated_background_failures(self):
+        from urllib.error import HTTPError
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            calls = []
+            fail = {"on": True}
+
+            def opener(req, timeout=15):
+                calls.append(req.full_url)
+                if fail["on"]:
+                    raise HTTPError(req.full_url, 503, "Service Unavailable", None, None)
+                if req.full_url.endswith("/mapping"):
+                    return FakeResponse([{"id": 11840, "name": "Dragon boots", "limit": 70}])
+                if req.full_url.endswith("/latest"):
+                    return FakeResponse({"data": {"11840": {"high": 160000, "highTime": 2000}}})
+                return FakeResponse({"data": {}})
+
+            # Failure 1 at t=1000 -> backoff 60s (until 1060)
+            r1 = wiki.refresh(db_path, now_fn=lambda: 1000, opener=opener)
+            self.assertEqual(r1["retry_after"], 60)
+            # At t=1030 background refresh is skipped
+            r_skip = wiki.refresh(db_path, now_fn=lambda: 1030, opener=opener)
+            self.assertTrue(r_skip.get("throttled"))
+            self.assertEqual(len(calls), 1)
+
+            # Failure 2 at t=1060 -> backoff 120s (until 1180)
+            r2 = wiki.refresh(db_path, now_fn=lambda: 1060, opener=opener)
+            self.assertEqual(r2["retry_after"], 120)
+            self.assertEqual(len(calls), 2)
+
+            # Manual refresh (respect_backoff=False) can recover immediately after transient 503
+            fail["on"] = False
+            r_manual = wiki.refresh(
+                db_path, respect_backoff=False, now_fn=lambda: 1070, opener=opener
+            )
+            self.assertTrue(r_manual["ok"])
+
+            # Failure counter was reset, so a subsequent failure starts back at 60s
+            fail["on"] = True
+            r_again = wiki.refresh(db_path, now_fn=lambda: 1130, opener=opener)
+            self.assertEqual(r_again["retry_after"], 60)
+
+    def test_empty_history_response_is_cached(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            calls = []
+
+            def opener(req, timeout=15):
+                calls.append(req.full_url)
+                return FakeResponse({"data": []})
+
+            first = wiki.fetch_history(db_path, 99999, "1h", now_fn=lambda: 5000, opener=opener)
+            self.assertEqual(first["buckets"], [])
+            self.assertEqual(first["collected"], 5000)
+            self.assertEqual(len(calls), 1)
+
+            # Within TTL (900s for 1h), empty response is served from cache with 0 HTTP requests
+            second = wiki.fetch_history(db_path, 99999, "1h", now_fn=lambda: 5300, opener=opener)
+            self.assertEqual(second["buckets"], [])
+            self.assertEqual(second["collected"], 5000)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(wiki.get_request_stats()["cache_hits"], 1)
+
+    def test_concurrent_history_requests_are_deduplicated(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            calls = []
+            started = threading.Event()
+            release = threading.Event()
+
+            def slow_opener(req, timeout=15):
+                calls.append(req.full_url)
+                started.set()
+                release.wait(timeout=2)
+                return FakeResponse(
+                    {
+                        "data": [
+                            {
+                                "timestamp": 1800000000,
+                                "avgHighPrice": 150000,
+                                "avgLowPrice": 145000,
+                                "highPriceVolume": 10,
+                                "lowPriceVolume": 5,
+                            }
+                        ]
+                    }
+                )
+
+            results: list[dict] = []
+
+            def worker():
+                results.append(
+                    wiki.fetch_history(
+                        db_path, 11840, "1h", now_fn=lambda: 1800000100, opener=slow_opener
+                    )
+                )
+
+            t1 = threading.Thread(target=worker)
+            t2 = threading.Thread(target=worker)
+            t1.start()
+            self.assertTrue(started.wait(timeout=2))
+            t2.start()
+            # Give t2 a moment to attach to the in-flight request before releasing
+            import time
+
+            time.sleep(0.05)
+            release.set()
+            t1.join(timeout=2)
+            t2.join(timeout=2)
+
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(results), 2)
+            self.assertEqual(len(results[0]["buckets"]), 1)
+            self.assertEqual(len(results[1]["buckets"]), 1)
+            self.assertEqual(wiki.get_request_stats()["deduped_inflight"], 1)
+
+    def test_request_budget_across_repeated_refreshes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            endpoints: list[str] = []
+
+            def opener(req, timeout=15):
+                path = req.full_url.rsplit("/", 1)[-1]
+                endpoints.append(path)
+                if path == "mapping":
+                    return FakeResponse([{"id": 11840, "name": "Dragon boots", "limit": 70}])
+                if path == "latest":
+                    return FakeResponse({"data": {"11840": {"high": 160000, "highTime": 1000}}})
+                return FakeResponse({"data": {}})
+
+            # Tick 1: mapping + latest + 24h (3 requests)
+            wiki.refresh(db_path, now_fn=lambda: 1000, opener=opener)
+            # Ticks 2-5 within 1h: only latest (1 request each)
+            for t in (1060, 1120, 1180, 1240):
+                wiki.refresh(db_path, now_fn=lambda ts=t: ts, opener=opener)
+
+            self.assertEqual(endpoints.count("mapping"), 1)
+            self.assertEqual(endpoints.count("24h"), 1)
+            self.assertEqual(endpoints.count("latest"), 5)
+            self.assertEqual(wiki.get_request_stats()["requests"], 7)
