@@ -504,7 +504,8 @@ class ResponsibleApiTests(unittest.TestCase):
         self.assertIsNone(wiki.parse_retry_after("not-a-date", 1000))
         self.assertEqual(wiki.parse_retry_after("120", 1000), 120)
         self.assertEqual(wiki.parse_retry_after("0", 1000), 1)
-        self.assertEqual(wiki.parse_retry_after("999999", 1000), wiki.RETRY_AFTER_CAP)
+        # Provider-specified Retry-After > 1h is honoured in full (not clamped)
+        self.assertEqual(wiki.parse_retry_after("21600", 1000), 21600)
         # HTTP-date 300s after Thu, 01 Jan 1970 00:00:00 GMT (ts=0) -> ts=300
         self.assertEqual(
             wiki.parse_retry_after("Thu, 01 Jan 1970 00:05:00 GMT", 0),
@@ -516,7 +517,26 @@ class ResponsibleApiTests(unittest.TestCase):
         self.assertEqual(wiki.compute_backoff_seconds(4), 480)
         self.assertEqual(wiki.compute_backoff_seconds(5), 900)
         self.assertEqual(wiki.compute_backoff_seconds(10), 900)
-        self.assertEqual(wiki.compute_backoff_seconds(1, retry_after=180), 180)
+        self.assertEqual(wiki.compute_backoff_seconds(1, retry_after=21600), 21600)
+
+    def test_concurrent_save_quotes_preserves_active_rate_limit_and_longest_cooldown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            # Record a 6-hour cooldown (until 22600), then a shorter 60s cooldown (until 1060)
+            wiki._record_rate_limit(db_path, 22600, 1000, "Rate limited")
+            wiki._record_rate_limit(db_path, 1060, 1005, "Shorter limit")
+            # A concurrent save_quotes at t=1010 must not clear or shorten the active 22600 limit
+            wiki.save_quotes(
+                db_path, {wiki.ItemId(11840): (wiki.Gold(160000), 1000, None, None)}, 1010
+            )
+            meta, _ = wiki._load_refresh_state(db_path)
+            self.assertEqual(wiki._int_meta(meta, "rate_limited_until"), 22600)
+            # Once time passes 22600, a fresh save_quotes clears the expired cooldown
+            wiki.save_quotes(
+                db_path, {wiki.ItemId(11840): (wiki.Gold(160000), 23000, None, None)}, 23000
+            )
+            meta2, _ = wiki._load_refresh_state(db_path)
+            self.assertIsNone(wiki._int_meta(meta2, "rate_limited_until"))
 
     def test_rate_limit_retry_after_enforced_across_refresh_and_history(self):
         from email.message import Message
@@ -672,11 +692,11 @@ class ResponsibleApiTests(unittest.TestCase):
             t2 = threading.Thread(target=worker)
             t1.start()
             self.assertTrue(started.wait(timeout=2))
+            flight = wiki._history_flight.current((str(db_path.resolve()), 11840, "1h"))
+            self.assertIsNotNone(flight)
+            assert flight is not None
             t2.start()
-            # Give t2 a moment to attach to the in-flight request before releasing
-            import time
-
-            time.sleep(0.05)
+            self.assertTrue(flight.follower_attached.wait(timeout=2))
             release.set()
             t1.join(timeout=2)
             t2.join(timeout=2)
@@ -762,7 +782,6 @@ class GameUpdatesTests(unittest.TestCase):
 
     def test_fetch_item_updates_caches_empty_respects_429_and_dedupes_inflight(self):
         import threading
-        import time
         from email.message import Message
         from urllib.error import HTTPError
 
@@ -834,8 +853,11 @@ class GameUpdatesTests(unittest.TestCase):
             t2 = threading.Thread(target=worker)
             t1.start()
             self.assertTrue(started.wait(timeout=2))
+            flight = wiki._updates_flight.current((str(db_path.resolve()), 12926))
+            self.assertIsNotNone(flight)
+            assert flight is not None
             t2.start()
-            time.sleep(0.05)
+            self.assertTrue(flight.follower_attached.wait(timeout=2))
             release.set()
             t1.join(timeout=2)
             t2.join(timeout=2)
@@ -864,3 +886,78 @@ class GameUpdatesTests(unittest.TestCase):
             self.assertFalse(r_skip["ok"])
             self.assertTrue(r_skip.get("throttled"))
             self.assertEqual(len(rl_calls), 1)
+
+    def test_malformed_mediawiki_responses_rejected_and_not_cached(self):
+        bad_payloads = [
+            {"query": {"pages": []}},
+            {"query": {"pages": [{"title": "Abyssal whip"}]}},
+            {"query": {"pages": [{"title": "Abyssal whip", "revisions": [{}]}]}},
+            {
+                "query": {
+                    "pages": [
+                        {
+                            "title": "Abyssal whip",
+                            "revisions": [{"slots": {"main": {"content": 123}}}],
+                        }
+                    ]
+                }
+            },
+        ]
+        for payload in bad_payloads:
+            with self.assertRaises(ValueError):
+                wiki.parse_mediawiki_wikitext(payload)
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            calls = []
+
+            def bad_opener(req, timeout=15):
+                calls.append(req.full_url)
+                return FakeResponse({"query": {"pages": [{"title": "Abyssal whip"}]}})
+
+            r1 = wiki.fetch_item_updates(
+                db_path, 4151, "Abyssal whip", now_fn=lambda: 50000, opener=bad_opener
+            )
+            self.assertFalse(r1["ok"])
+            self.assertIn("Invalid response", r1["error"])
+            # Not cached as an empty result, so a subsequent call retries
+            r2 = wiki.fetch_item_updates(
+                db_path, 4151, "Abyssal whip", now_fn=lambda: 50010, opener=bad_opener
+            )
+            self.assertFalse(r2["ok"])
+            self.assertEqual(len(calls), 2)
+
+    def test_production_action_query_redirect_fixture(self):
+        # Mirrors the live action=query&redirects=1&formatversion=2 contract
+        snippet = (
+            "{{Subject changes header}}\n"
+            "{{Subject changes\n"
+            "|date = 1 December 2026\n"
+            "|update = The Graveyard and TFA Tweaks\n"
+            "|change = Percentage value shown for [[Zulrah's scales]].\n"
+            "}}\n"
+        )
+        payload = {
+            "query": {
+                "redirects": [
+                    {
+                        "from": "Toxic blowpipe (empty)",
+                        "to": "Toxic blowpipe",
+                        "tofragment": "Empty",
+                    }
+                ],
+                "pages": [
+                    {
+                        "title": "Toxic blowpipe",
+                        "revisions": [{"slots": {"main": {"content": snippet}}}],
+                    }
+                ],
+            }
+        }
+        wikitext = wiki.parse_mediawiki_wikitext(payload)
+        self.assertIsNotNone(wikitext)
+        assert wikitext is not None
+        entries = wiki.parse_subject_changes(wikitext)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["title"], "The Graveyard and TFA Tweaks")
+        self.assertIn("Zulrah's scales", entries[0]["summary"])
