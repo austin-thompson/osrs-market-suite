@@ -318,7 +318,8 @@ test("failed 24h refresh labels cached daily metrics and omitted items show unav
   };
   await h.__eval("loadCatalogue()");
   assert.equal(h.__getEl("error").textContent, "");
-  assert.match(collectText(h.__getEl("quotes")), /24h Volume Unavailable/);
+  assert.match(collectText(h.__getEl("ctx-overview")), /24h Volume Unavailable/);
+  assert.doesNotMatch(collectText(h.__getEl("quotes")), /24h Volume Unavailable/);
   assert.doesNotMatch(collectText(h.__getEl("quotes")), /Cached 24h data/);
 });
 
@@ -547,11 +548,12 @@ test("v0.7.0 alerts scope tab, quick filter chips, contextual tabs, and popout U
   assert.equal(h.__getEl("ctx-alerts").hidden, false);
   assert.equal(h.__getEl("ctx-events").hidden, true);
 
-  // Popout URL mode (?item=11840&popout=1) selects target item and adds popout-mode class
+  // Popout URL mode (?item=11840&popout=1) selects target item, sets window title, and adds popout-mode class
   const pop = createHarness(fetchStub, {}, "?item=11840&popout=1");
   await pop.__eval("start()");
   assert.equal(pop.__body.classList.contains("popout-mode"), true);
   assert.equal(pop.__eval("selectedId"), 11840);
   assert.equal(pop.__getEl("name").textContent, "Dragon boots");
+  assert.equal(pop.document.title, "Dragon boots · OSRS Market");
   assert.ok(pop.__getEl("detail-sprite").children.length > 0);
 });

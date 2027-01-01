@@ -10,7 +10,9 @@
 Wiki API base URL). Uvicorn logs startup, errors and requests to the console. Keep private values out of URLs.
 No database or network fetch is needed at launch.
 
-Keep FastAPI at the HTTP boundary. Use plain HTML, CSS and JavaScript.
+Keep FastAPI at the HTTP boundary. Use plain HTML, CSS and JavaScript (offline-safe inline
+SVG sprites, browser `localStorage` for view/filter/visit preferences, and `/?item=<id>&popout=1`
+for multi-monitor pop-out windows). Cover frontend behavior with `market/test_market_js.mjs`.
 Preserve keyboard focus on pin changes and insert provider names as text.
 When upgrading dependencies, resolve in a clean environment, review transitive
 pins and Windows markers, then run the README checks.

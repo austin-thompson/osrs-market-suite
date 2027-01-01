@@ -851,6 +851,9 @@ function select(item, forceHistory = false) {
   byId("number").textContent = "ITEM #" + item.id +
     (item.buy_limit !== null && item.buy_limit !== undefined ? " · 4h limit " + item.buy_limit.toLocaleString("en-US") : "");
   byId("name").textContent = item.name;
+  if (popoutMode) {
+    document.title = item.name + " · OSRS Market";
+  }
   if (detailSprite) {
     detailSprite.replaceChildren(buildSpriteSvg(item));
   }
@@ -920,9 +923,6 @@ function select(item, forceHistory = false) {
   if (daily) {
     const volText = daily.volume === null ? "Unavailable" : daily.volume.toLocaleString("en-US");
     addKv(overview, "24h Volume", volText);
-    if (daily.volume === null && overview !== quotes) {
-      quotes.append(element("small", "24h Volume Unavailable"));
-    }
     if (daily.volume !== null) {
       addKv(overview, "24h High / Low Vol", gpShort(daily.high_volume) + " / " + gpShort(daily.low_volume));
     }
