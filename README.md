@@ -53,6 +53,12 @@ Run the same checks as CI (`lint-type-test` and `market`) from `market/`.
 .venv\Scripts\python -m unittest -v
 ```
 
+Optional repository-local pre-commit guardrails (delegates to `ws guard --staged` when `ws` is on `PATH`, or runs standalone branch and whitespace checks):
+
+```bash
+git config --local core.hooksPath .githooks
+```
+
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE).

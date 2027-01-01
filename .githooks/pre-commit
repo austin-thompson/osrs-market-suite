@@ -1,0 +1,14 @@
+#!/usr/bin/env sh
+set -eu
+
+if command -v ws >/dev/null 2>&1; then
+  exec ws guard --staged
+fi
+
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+if [ "${WS_ALLOW_DEFAULT_BRANCH:-0}" != "1" ] && { [ "$BRANCH" = "main" ] || [ "$BRANCH" = "master" ]; }; then
+  echo "pre-commit: direct commits to '$BRANCH' are blocked (create a feature branch or set WS_ALLOW_DEFAULT_BRANCH=1)." >&2
+  exit 1
+fi
+
+exec git diff --cached --check
