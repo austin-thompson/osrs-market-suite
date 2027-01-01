@@ -557,3 +557,90 @@ test("v0.7.0 alerts scope tab, quick filter chips, contextual tabs, and popout U
   assert.equal(pop.document.title, "Dragon boots · OSRS Market");
   assert.ok(pop.__getEl("detail-sprite").children.length > 0);
 });
+
+test("Game Updates tab fetches updates, renders source and summary, and updates status", async () => {
+  let fetchedUpdates = false;
+  const fetchStub = async (reqPath, opts) => {
+    if (reqPath === "/catalogue") {
+      return {
+        ok: true,
+        json: async () => ({
+          mode: "offline",
+          source: "Simulated",
+          now: 1800000000,
+          collected: 1799999970,
+          stale_after: 900,
+          items: [
+            {
+              id: 12926,
+              name: "Toxic blowpipe",
+              buy_limit: 8,
+              high: {gp: 3200000, status: "Recent", seconds: 60, traded: 1799999940},
+              low: {gp: 3150000, status: "Recent", seconds: 60, traded: 1799999940},
+              metrics: {margin: 0, roi_pct: 0, tax: 64000, net_margin: -14000, max_profit: -112000},
+              daily: {volume: 110, change_pct: 1.5, basis: "high"},
+            },
+          ],
+        }),
+      };
+    }
+    if (reqPath === "/pins" || reqPath === "/alerts") return {ok: true, json: async () => []};
+    if (reqPath.includes("/history")) {
+      return {
+        ok: true,
+        json: async () => ({
+          collected: 1800000000,
+          buckets: [
+            {timestamp: 1799990000, avg_high: 3200000, avg_low: 3150000, high_volume: 10, low_volume: 8},
+            {timestamp: 1800000000, avg_high: 3210000, avg_low: 3160000, high_volume: 12, low_volume: 9},
+          ],
+          total_high_volume: 22,
+          total_low_volume: 17,
+        }),
+      };
+    }
+    if (reqPath === "/items/12926/updates/fetch" && opts && opts.method === "POST") {
+      fetchedUpdates = true;
+      return {
+        ok: true,
+        json: async () => ({ok: true, cached: false, source: "OSRS Wiki", imported: 1, total: 1}),
+      };
+    }
+    if (reqPath.includes("/events")) {
+      return {
+        ok: true,
+        json: async () => ({
+          events: fetchedUpdates
+            ? [
+                {
+                  id: 1,
+                  title: "Equipment Rebalancing",
+                  source_url: "https://oldschool.runescape.wiki/w/Update:Equipment_Rebalancing",
+                  stage: "update",
+                  published_at: 1799995000,
+                  summary: "Ranged attack reduced.",
+                  source_label: "OSRS Wiki",
+                },
+              ]
+            : [],
+        }),
+      };
+    }
+    return {ok: true, json: async () => ({})};
+  };
+
+  const h = createHarness(fetchStub);
+  await h.__eval("start()");
+  await h.__eval("loadHistory(12926, true)");
+  assert.equal(h.__getEl("tab-events").textContent, "Game Updates");
+  assert.match(collectText(h.__getEl("event-list")), /No game updates linked/);
+
+  await h.__getEl("fetch-updates-btn").onclick();
+  assert.match(h.__getEl("updates-status").textContent, /Imported 1 update \(OSRS Wiki\)/);
+  assert.equal(h.__getEl("tab-events").textContent, "Game Updates (1)");
+  const listText = collectText(h.__getEl("event-list"));
+  assert.match(listText, /OSRS Wiki/);
+  assert.match(listText, /Equipment Rebalancing/);
+  assert.match(listText, /Ranged attack reduced/);
+  assert.match(listText, /Hide/);
+});

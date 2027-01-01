@@ -711,3 +711,156 @@ class ResponsibleApiTests(unittest.TestCase):
             self.assertEqual(endpoints.count("24h"), 1)
             self.assertEqual(endpoints.count("latest"), 5)
             self.assertEqual(wiki.get_request_stats()["requests"], 7)
+
+
+class GameUpdatesTests(unittest.TestCase):
+    def setUp(self):
+        wiki.reset_request_stats()
+
+    def test_parse_subject_changes_handles_markup_stages_and_dedup(self):
+        wikitext = """
+{{Subject changes header}}
+{{Subject changes
+|date = 1 December 2026
+|update = The Graveyard and TFA Tweaks
+|change = The percentage value is now shown for [[Zulrah's scales|scales]] {{plink|Toxic blowpipe}}.
+}}
+{{Subject changes
+|date = 15 June 2021
+|update = Poll 75: Equipment Rebalance
+|change = Polled ranged changes.
+}}
+{{Subject changes
+|date = 21 January 2021
+|update = Equipment Rebalancing Dev Blog
+|change = Proposed ranged attack changes.
+}}
+{{Subject changes
+|date = 8 January 2015
+|update = Zulrah - The Solo Snake
+|change = Added to the game.
+}}
+{{Subject changes
+|date = 8 January 2015
+|update = Zulrah - The Solo Snake
+|change = Added to the game.
+}}
+{{Subject changes
+|date = Unknown date
+|update = Ignored
+|change = No valid date.
+}}
+"""
+        parsed = wiki.parse_subject_changes(wikitext)
+        self.assertEqual(len(parsed), 4)
+        by_stage = {e["stage"]: e for e in parsed}
+        self.assertEqual(set(by_stage), {"release", "proposal", "poll", "update"})
+        self.assertIn("Update:The_Graveyard_and_TFA_Tweaks", by_stage["update"]["source_url"])
+        self.assertIn("scales", by_stage["update"]["summary"])
+        self.assertNotIn("[[", by_stage["update"]["summary"])
+        self.assertEqual(by_stage["release"]["source_label"], "OSRS Wiki")
+
+    def test_fetch_item_updates_caches_empty_respects_429_and_dedupes_inflight(self):
+        import threading
+        import time
+        from email.message import Message
+        from urllib.error import HTTPError
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            calls: list[str] = []
+
+            def empty_opener(req, timeout=15):
+                calls.append(req.full_url)
+                return FakeResponse({"query": {"pages": [{"title": "Shark", "missing": True}]}})
+
+            # Empty/missing wiki page is cached for 7 days (0 extra HTTP calls within TTL)
+            r1 = wiki.fetch_item_updates(
+                db_path, 385, "Shark", now_fn=lambda: 10000, opener=empty_opener
+            )
+            self.assertTrue(r1["ok"])
+            self.assertFalse(r1["cached"])
+            self.assertEqual(r1["found"], 0)
+            r2 = wiki.fetch_item_updates(
+                db_path, 385, "Shark", now_fn=lambda: 10000 + 86400, opener=empty_opener
+            )
+            self.assertTrue(r2["ok"])
+            self.assertTrue(r2["cached"])
+            self.assertEqual(len(calls), 1)
+
+            # Concurrent requests for the same item coalesce to 1 HTTP request
+            started = threading.Event()
+            release = threading.Event()
+            wiki_calls: list[str] = []
+            sample_wikitext = (
+                "{{Subject changes\n|date = 30 June 2021\n"
+                "|update = Equipment Rebalancing\n"
+                "|change = Ranged strength reduced.\n}}"
+            )
+
+            def slow_opener(req, timeout=15):
+                wiki_calls.append(req.full_url)
+                started.set()
+                release.wait(timeout=2)
+                return FakeResponse(
+                    {
+                        "query": {
+                            "pages": [
+                                {
+                                    "title": "Toxic blowpipe",
+                                    "revisions": [
+                                        {"slots": {"main": {"content": sample_wikitext}}}
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                )
+
+            results: list[dict] = []
+
+            def worker():
+                results.append(
+                    wiki.fetch_item_updates(
+                        db_path,
+                        12926,
+                        "Toxic blowpipe",
+                        now_fn=lambda: 20000,
+                        opener=slow_opener,
+                    )
+                )
+
+            t1 = threading.Thread(target=worker)
+            t2 = threading.Thread(target=worker)
+            t1.start()
+            self.assertTrue(started.wait(timeout=2))
+            t2.start()
+            time.sleep(0.05)
+            release.set()
+            t1.join(timeout=2)
+            t2.join(timeout=2)
+            self.assertEqual(len(wiki_calls), 1)
+            self.assertEqual(len(results), 2)
+            self.assertEqual(results[0]["imported"], 1)
+            self.assertEqual(wiki.get_request_stats()["deduped_inflight"], 1)
+
+            # HTTP 429 Retry-After blocks subsequent MediaWiki fetches until cooldown expires
+            rl_calls = []
+
+            def rl_opener(req, timeout=15):
+                rl_calls.append(req.full_url)
+                headers = Message()
+                headers["Retry-After"] = "120"
+                raise HTTPError(req.full_url, 429, "Too Many Requests", headers, None)
+
+            r_rl = wiki.fetch_item_updates(
+                db_path, 4151, "Abyssal whip", now_fn=lambda: 30000, opener=rl_opener
+            )
+            self.assertFalse(r_rl["ok"])
+            self.assertEqual(r_rl["retry_after"], 120)
+            r_skip = wiki.fetch_item_updates(
+                db_path, 4151, "Abyssal whip", now_fn=lambda: 30050, opener=rl_opener
+            )
+            self.assertFalse(r_skip["ok"])
+            self.assertTrue(r_skip.get("throttled"))
+            self.assertEqual(len(rl_calls), 1)

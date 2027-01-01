@@ -417,6 +417,30 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(ev["item_ids"], [4151, 11840])
             mock_known.assert_called_once()
 
+    def test_fetch_updates_offline_imports_and_respects_hide(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(app, "DATABASE", Path(folder) / "market.sqlite3"),
+            patch.object(app, "OFFLINE", True),
+        ):
+            res = app.fetch_updates(12926)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["mode"], "offline")
+            self.assertEqual(res["imported"], 2)
+            events = app.item_events(12926)["events"]
+            self.assertEqual(len(events), 2)
+
+            # Hiding one update prevents re-import on subsequent fetch
+            app.unlink_event(events[0]["id"], 12926)
+            res2 = app.fetch_updates(12926)
+            self.assertEqual(res2["imported"], 0)
+            self.assertEqual(res2["skipped_dismissed"], 1)
+            self.assertEqual(len(app.item_events(12926)["events"]), 1)
+
+            with self.assertRaises(HTTPException) as raised:
+                app.fetch_updates(999999)
+            self.assertEqual(raised.exception.status_code, 404)
+
     def test_add_alert_uses_single_item_lookup_in_live_mode(self):
         with (
             tempfile.TemporaryDirectory() as folder,

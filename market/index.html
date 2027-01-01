@@ -160,6 +160,9 @@ svg#chart{width:100%;height:auto;display:block}
 .event-row .actions{display:flex;gap:4px;flex-shrink:0}
 .alert-row button,.event-row button{padding:3px 7px;font-size:11.5px}
 .events-box summary{cursor:pointer;color:var(--gold);font-size:12.5px;font-weight:600;margin-top:4px}
+.updates-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.event-summary{display:block;color:var(--muted);font-size:12px;margin-top:2px;line-height:1.35}
+.badge.source{background:rgba(212,168,83,.14);color:var(--gold);border:1px solid rgba(212,168,83,.3)}
 .event-form{display:flex;flex-direction:column;gap:6px;margin-top:8px}
 .event-form input,.event-form select{background:var(--bg);padding:6px 8px;font-size:12.5px}
 
@@ -327,7 +330,7 @@ body.popout-mode aside#detail{max-width:780px;width:100%;margin:0 auto;border-le
         <div class="ctx-tabs" role="tablist" aria-label="Item details">
           <button id="tab-overview" type="button" role="tab" data-ctx="overview" aria-selected="true">Overview</button>
           <button id="tab-alerts" type="button" role="tab" data-ctx="alerts" aria-selected="false">Alerts</button>
-          <button id="tab-events" type="button" role="tab" data-ctx="events" aria-selected="false">Events</button>
+          <button id="tab-events" type="button" role="tab" data-ctx="events" aria-selected="false">Game Updates</button>
         </div>
 
         <div id="ctx-overview" class="ctx-pane"></div>
@@ -349,21 +352,25 @@ body.popout-mode aside#detail{max-width:780px;width:100%;margin:0 auto;border-le
         </div>
 
         <div id="ctx-events" class="ctx-pane events-box" hidden>
+          <div class="updates-toolbar">
+            <button id="fetch-updates-btn" type="button">Fetch Game Updates</button>
+            <small id="updates-status"></small>
+          </div>
           <small>Dated Jagex/Wiki references only — markers do not imply causation.</small>
           <div id="event-list"></div>
           <details id="event-details">
-            <summary>+ Add official event</summary>
+            <summary>+ Add custom update</summary>
             <form id="event-form" class="event-form">
-              <input id="event-title" type="text" placeholder="Event title (e.g., Combat Rebalance)" maxlength="200" required>
+              <input id="event-title" type="text" placeholder="Update title (e.g., Combat Rebalance)" maxlength="200" required>
               <input id="event-url" type="url" placeholder="https://oldschool.runescape.com/..." required>
-              <select id="event-stage" aria-label="Event stage">
+              <select id="event-stage" aria-label="Update stage">
                 <option value="proposal">Proposal</option>
                 <option value="poll">Poll</option>
                 <option value="release">Release</option>
                 <option value="update">Update</option>
               </select>
               <input id="event-date" type="datetime-local" aria-label="Published UTC date and time" required>
-              <button type="submit">Save event</button>
+              <button type="submit">Save update</button>
             </form>
           </details>
         </div>

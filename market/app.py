@@ -16,11 +16,18 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import store
 import wiki
-from catalogue import ITEMS, catalogue, evaluate_alert, simulated_history
+from catalogue import (
+    ITEMS,
+    OFFLINE_GAME_UPDATES,
+    catalogue,
+    evaluate_alert,
+    simulated_history,
+)
 
 DATABASE = Path.home() / ".osrs-market" / "market.sqlite3"
 OFFLINE = False
 WIKI_BASE_URL = wiki.BASE_URL
+MEDIAWIKI_API_URL = wiki.MEDIAWIKI_API_URL
 REFRESH_INTERVAL = wiki.REFRESH_INTERVAL
 logger = logging.getLogger(__name__)
 
@@ -253,6 +260,35 @@ def add_event(body: EventCreate) -> dict[str, Any]:
             raise HTTPException(400, str(exc)) from exc
 
 
+@app.post("/items/{item_id}/updates/fetch")
+def fetch_updates(item_id: int) -> dict[str, Any]:
+    if OFFLINE:
+        if item_id not in ITEMS:
+            raise HTTPException(404, "Unknown item")
+        entries = OFFLINE_GAME_UPDATES.get(item_id, [])
+        with _storage("Event"):
+            counts = store.import_item_events(DATABASE, item_id, entries, int(time.time()))
+        return {
+            "ok": True,
+            "cached": False,
+            "mode": "offline",
+            "source": "Simulated",
+            "found": len(entries),
+            **counts,
+            "error": None,
+        }
+    with _storage("Event"):
+        item = wiki.load_live_item(DATABASE, item_id)
+    if item is None:
+        raise HTTPException(404, "Unknown item")
+    return wiki.fetch_item_updates(
+        DATABASE,
+        item_id,
+        str(item["name"]),
+        mediawiki_url=MEDIAWIKI_API_URL,
+    )
+
+
 @app.delete("/events/{event_id}")
 def remove_event(event_id: int) -> dict[str, int]:
     with _storage("Event"):
@@ -294,9 +330,15 @@ if __name__ == "__main__":
         default=wiki.BASE_URL,
         help="Override the OSRS Wiki prices API base URL",
     )
+    parser.add_argument(
+        "--mediawiki-api-url",
+        default=wiki.MEDIAWIKI_API_URL,
+        help="Override the OSRS Wiki MediaWiki API URL for Game Updates",
+    )
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be in 1..65535")
     OFFLINE = args.offline
     WIKI_BASE_URL = args.wiki_base_url
+    MEDIAWIKI_API_URL = args.mediawiki_api_url
     uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False)

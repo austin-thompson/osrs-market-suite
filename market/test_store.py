@@ -94,3 +94,48 @@ class EventStoreTests(unittest.TestCase):
             self.assertTrue(store.delete_event(db_path, ev1["id"]))
             self.assertEqual(store.list_item_events(db_path, 4151), [])
             self.assertEqual(store.list_item_events(db_path, 12926), [])
+
+    def test_import_item_events_respects_dismissed_and_manual_readd(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = Path(folder) / "market.sqlite3"
+            entries = [
+                {
+                    "title": "Equipment Rebalancing",
+                    "source_url": "https://oldschool.runescape.wiki/w/Update:Equipment_Rebalancing",
+                    "stage": "update",
+                    "published_at": 1625011200,
+                    "summary": "Ranged attack bonus reduced.",
+                    "source_label": "OSRS Wiki",
+                },
+                {
+                    "title": "Bad host ignored",
+                    "source_url": "https://evil.example/news",
+                    "stage": "update",
+                    "published_at": 1625011200,
+                },
+            ]
+            res1 = store.import_item_events(db_path, 12926, entries, first_seen_at=1800000000)
+            self.assertEqual(res1, {"imported": 1, "skipped_dismissed": 0, "total": 1})
+            listed = store.list_item_events(db_path, 12926)
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]["summary"], "Ranged attack bonus reduced.")
+            self.assertEqual(listed[0]["source_label"], "OSRS Wiki")
+
+            # Hiding (unlinking) records dismissal so re-importing skips it
+            self.assertTrue(store.unlink_event_item(db_path, listed[0]["id"], 12926))
+            res2 = store.import_item_events(db_path, 12926, entries, first_seen_at=1800000100)
+            self.assertEqual(res2, {"imported": 0, "skipped_dismissed": 1, "total": 0})
+            self.assertEqual(store.list_item_events(db_path, 12926), [])
+
+            # Manual re-add clears dismissal and links again
+            manual = store.create_event(
+                db_path,
+                "Equipment Rebalancing",
+                "https://oldschool.runescape.wiki/w/Update:Equipment_Rebalancing",
+                "update",
+                1625011200,
+                [12926],
+                1800000200,
+            )
+            self.assertEqual(manual["item_ids"], [12926])
+            self.assertEqual(len(store.list_item_events(db_path, 12926)), 1)

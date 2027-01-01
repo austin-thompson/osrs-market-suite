@@ -38,6 +38,10 @@ pins and Windows markers, then run the README checks.
   - Historical `/timeseries` requests are on-demand, cached for 5m–60m by interval
     (including empty responses via `history_sync`), and coalesced across concurrent
     callers (single-flight).
+  - Game Updates are user-triggered (`POST /items/{id}/updates/fetch`) from the OSRS
+    Wiki MediaWiki API (`Subject changes` templates), cached for 7 days per item
+    (including empty results via `item_updates_sync`), coalesced across concurrent
+    callers, and respect persistent user hides (`dismissed_event_items`).
   - Explicit rate limits (`HTTP 429` or `Retry-After` headers) persist a cooldown in
     `sync_meta` honoured by both background and manual requests. Repeated background
     failures apply capped exponential backoff (60s base, 900s cap) while preserving

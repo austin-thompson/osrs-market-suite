@@ -1,37 +1,43 @@
 import json
+import re
 import sqlite3
 import threading
 import time
 from collections.abc import Callable, Collection
 from contextlib import closing
-from datetime import UTC
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, NewType
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote as url_quote
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from catalogue import STALE_AFTER, daily_metrics, margin_metrics, quote
-from store import connect_db, table_exists
+from catalogue import STALE_AFTER, daily_metrics, margin_metrics, quote, validate_event_url
+from store import connect_db, import_item_events, table_exists
 
 SOURCE = "OSRS Wiki"
 BASE_URL = "https://prices.runescape.wiki/api/v1/osrs"
+MEDIAWIKI_API_URL = "https://oldschool.runescape.wiki/api.php"
 USER_AGENT = "osrs-market-suite/0.7 (+https://github.com/austin-thompson/osrs-market-suite)"
 REQUEST_TIMEOUT = 15
 MAPPING_TTL = 86400
 DAILY_TTL = 3600
+UPDATES_TTL = 7 * 86400
 REFRESH_INTERVAL = 60
 BACKOFF_BASE = 60
 BACKOFF_MAX = 900
 RETRY_AFTER_CAP = 3600
 VALID_INTERVALS = ("5m", "1h", "6h", "24h")
 HISTORY_TTL = {"5m": 300, "1h": 900, "6h": 3600, "24h": 3600}
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAPPING_SCHEMA = "2"
 _FETCH_ERRORS = (HTTPError, URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError)
 
 _refresh_lock = threading.Lock()
 _history_inflight_lock = threading.Lock()
+_updates_inflight_lock = threading.Lock()
 _stats_lock = threading.Lock()
 
 
@@ -41,7 +47,14 @@ class _InflightHistory:
         self.error: str | None = None
 
 
+class _InflightUpdates:
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.result: dict[str, Any] | None = None
+
+
 _history_inflight: dict[tuple[str, int, str], _InflightHistory] = {}
+_updates_inflight: dict[tuple[str, int], _InflightUpdates] = {}
 _request_stats: dict[str, int] = {
     "requests": 0,
     "cache_hits": 0,
@@ -274,6 +287,14 @@ def _init_schema(db: sqlite3.Connection) -> None:
             "interval TEXT NOT NULL, "
             "collected_at INTEGER NOT NULL, "
             "PRIMARY KEY (source, item_id, interval))"
+        )
+    if version < 4:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS item_updates_sync ("
+            "item_id INTEGER PRIMARY KEY, "
+            "fetched_at INTEGER NOT NULL, "
+            "source TEXT NOT NULL, "
+            "item_count INTEGER NOT NULL DEFAULT 0)"
         )
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -947,3 +968,320 @@ def refresh(
         }
     finally:
         _refresh_lock.release()
+
+
+_SUBJECT_CHANGE_START = re.compile(r"\{\{\s*Subject\s+changes\b", re.IGNORECASE)
+_WIKI_LINK_RE = re.compile(r"\[\[([^|\]]+\|)?([^\]]+)\]\]")
+_POLL_RE = re.compile(r"\bpoll\b", re.IGNORECASE)
+_PROPOSAL_RE = re.compile(r"\b(dev(?:eloper)?\s+blog|proposal)\b", re.IGNORECASE)
+_RELEASE_RE = re.compile(r"^(added|released|introduced)\b", re.IGNORECASE)
+
+
+def _clean_wikitext(raw: str) -> str:
+    text = _WIKI_LINK_RE.sub(r"\2", raw)
+    text = re.sub(r"'''?", "", text)
+    text = re.sub(r"<ref[^>]*>.*?</ref>", "", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = re.sub(r"\{\{[^{}]*\}\}", "", text)
+    return " ".join(text.split()).strip()
+
+
+def _parse_wiki_date(raw: str) -> int | None:
+    clean = _clean_wikitext(raw)
+    if not clean:
+        return None
+    for fmt in ("%d %B %Y", "%d %b %Y", "%Y-%m-%d", "%B %d, %Y"):
+        try:
+            dt = datetime.strptime(clean, fmt).replace(tzinfo=UTC)
+            return int(dt.timestamp())
+        except ValueError:
+            continue
+    return None
+
+
+def _split_template_params(body: str) -> dict[str, str]:
+    params: dict[str, str] = {}
+    parts: list[str] = []
+    depth_brace = 0
+    depth_bracket = 0
+    start = 0
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i : i + 2]
+        if ch == "{{":
+            depth_brace += 1
+            i += 2
+            continue
+        if ch == "}}" and depth_brace > 0:
+            depth_brace -= 1
+            i += 2
+            continue
+        if ch == "[[":
+            depth_bracket += 1
+            i += 2
+            continue
+        if ch == "]]" and depth_bracket > 0:
+            depth_bracket -= 1
+            i += 2
+            continue
+        if body[i] == "|" and depth_brace == 0 and depth_bracket == 0:
+            parts.append(body[start:i])
+            start = i + 1
+        i += 1
+    parts.append(body[start:])
+    for part in parts[1:]:
+        if "=" not in part:
+            continue
+        key, val = part.split("=", 1)
+        params[key.strip().lower()] = val.strip()
+    return params
+
+
+def _extract_subject_change_blocks(wikitext: str) -> list[str]:
+    blocks: list[str] = []
+    pos = 0
+    n = len(wikitext)
+    while pos < n:
+        match = _SUBJECT_CHANGE_START.search(wikitext, pos)
+        if match is None:
+            break
+        start = match.start()
+        depth = 0
+        i = start
+        end = -1
+        while i < n:
+            pair = wikitext[i : i + 2]
+            if pair == "{{":
+                depth += 1
+                i += 2
+            elif pair == "}}":
+                depth -= 1
+                i += 2
+                if depth == 0:
+                    end = i
+                    break
+            else:
+                i += 1
+        if end == -1:
+            break
+        inner = wikitext[start + 2 : end - 2]
+        header_part = inner.split("|", 1)[0].strip().lower()
+        if header_part == "subject changes":
+            blocks.append(inner)
+        pos = end
+    return blocks
+
+
+def parse_subject_changes(wikitext: str) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int]] = set()
+    for block in _extract_subject_change_blocks(wikitext):
+        params = _split_template_params(block)
+        published_at = _parse_wiki_date(params.get("date", ""))
+        if published_at is None or published_at < 0:
+            continue
+        raw_update = _clean_wikitext(params.get("update", ""))
+        summary = _clean_wikitext(params.get("change", ""))[:280]
+        title = raw_update[:200] if raw_update else (summary[:200] or "Game update")
+        if raw_update:
+            slug = url_quote(raw_update.replace(" ", "_"), safe=":_(),-")
+            raw_url = f"https://oldschool.runescape.wiki/w/Update:{slug}"
+        else:
+            raw_url = "https://oldschool.runescape.wiki/w/Game_updates"
+        try:
+            source_url = validate_event_url(raw_url)
+        except ValueError:
+            continue
+        if _POLL_RE.search(title):
+            stage = "poll"
+        elif _PROPOSAL_RE.search(title):
+            stage = "proposal"
+        elif _RELEASE_RE.search(summary):
+            stage = "release"
+        else:
+            stage = "update"
+        dedup_key = (source_url, stage, published_at)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        entries.append(
+            dict(
+                title=title,
+                source_url=source_url,
+                stage=stage,
+                published_at=published_at,
+                summary=summary,
+                source_label=SOURCE,
+            )
+        )
+    entries.sort(key=lambda e: (e["published_at"], e["title"]))
+    return entries
+
+
+def parse_mediawiki_wikitext(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        raise ValueError("MediaWiki payload must be a JSON object")
+    query = payload.get("query")
+    if not isinstance(query, dict):
+        raise ValueError("MediaWiki payload missing 'query' object")
+    pages = query.get("pages")
+    if not isinstance(pages, list) or not pages:
+        return None
+    page = pages[0]
+    if not isinstance(page, dict) or page.get("missing"):
+        return None
+    revisions = page.get("revisions")
+    if not isinstance(revisions, list) or not revisions:
+        return None
+    rev = revisions[0]
+    if not isinstance(rev, dict):
+        return None
+    slots = rev.get("slots")
+    if isinstance(slots, dict) and isinstance(slots.get("main"), dict):
+        content = slots["main"].get("content")
+        return content if isinstance(content, str) else None
+    content = rev.get("content")
+    return content if isinstance(content, str) else None
+
+
+def _load_updates_sync(path: Path, item_id: int) -> int | None:
+    if not path.exists():
+        return None
+    with closing(connect_db(path)) as db:
+        if not table_exists(db, "item_updates_sync"):
+            return None
+        row = db.execute(
+            "SELECT fetched_at FROM item_updates_sync WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+        return int(row[0]) if row is not None else None
+
+
+def _save_updates_sync(
+    path: Path, item_id: int, fetched_at: int, item_count: int, source: str = SOURCE
+) -> None:
+    with closing(_ensure_db(path)) as db, db:
+        db.execute(
+            "INSERT INTO item_updates_sync (item_id, fetched_at, source, item_count) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(item_id) DO UPDATE SET "
+            "fetched_at = excluded.fetched_at, source = excluded.source, "
+            "item_count = excluded.item_count",
+            (item_id, fetched_at, source, item_count),
+        )
+
+
+def fetch_item_updates(
+    path: Path,
+    item_id: int,
+    item_name: str,
+    *,
+    mediawiki_url: str = MEDIAWIKI_API_URL,
+    user_agent: str = USER_AGENT,
+    updates_ttl: int = UPDATES_TTL,
+    force: bool = False,
+    now_fn: Callable[[], int] = lambda: int(time.time()),
+    opener: Callable[..., Any] = urlopen,
+) -> dict[str, Any]:
+    now = now_fn()
+    last_fetched = _load_updates_sync(path, item_id)
+    if not force and last_fetched is not None and (now - last_fetched) < updates_ttl:
+        _record_stat("cache_hits")
+        return {
+            "ok": True,
+            "cached": True,
+            "source": SOURCE,
+            "fetched_at": last_fetched,
+            "imported": 0,
+            "skipped_dismissed": 0,
+            "error": None,
+        }
+    meta, _ = _load_refresh_state(path)
+    rl_until = _int_meta(meta, "mediawiki_rate_limited_until")
+    if rl_until is not None and now < rl_until:
+        _record_stat("backoff_skips")
+        remaining = rl_until - now
+        return {
+            "ok": False,
+            "cached": False,
+            "throttled": True,
+            "retry_after": remaining,
+            "source": SOURCE,
+            "error": f"Rate limited by {SOURCE}; retry after {remaining}s",
+        }
+
+    key = (str(path.resolve()), item_id)
+    with _updates_inflight_lock:
+        existing = _updates_inflight.get(key)
+        if existing is None:
+            flight = _InflightUpdates()
+            _updates_inflight[key] = flight
+            is_leader = True
+        else:
+            flight = existing
+            is_leader = False
+
+    if not is_leader:
+        _record_stat("deduped_inflight")
+        flight.event.wait()
+        return (
+            dict(flight.result) if flight.result is not None else {"ok": False, "error": "Failed"}
+        )
+
+    params = urlencode(
+        {
+            "action": "query",
+            "titles": item_name,
+            "prop": "revisions",
+            "rvprop": "content",
+            "rvslots": "main",
+            "redirects": "1",
+            "format": "json",
+            "formatversion": "2",
+        }
+    )
+    url = f"{mediawiki_url}?{params}"
+    try:
+        payload = fetch_json(url, user_agent=user_agent, opener=opener)
+        wikitext = parse_mediawiki_wikitext(payload)
+        entries = parse_subject_changes(wikitext) if wikitext else []
+        counts = import_item_events(path, item_id, entries, now)
+        _save_updates_sync(path, item_id, now, len(entries), source=SOURCE)
+        result: dict[str, Any] = {
+            "ok": True,
+            "cached": False,
+            "source": SOURCE,
+            "fetched_at": now,
+            "found": len(entries),
+            **counts,
+            "error": None,
+        }
+        flight.result = result
+        return result
+    except (*_FETCH_ERRORS, sqlite3.Error) as e:
+        message = _format_error(e)
+        _record_stat("errors")
+        rl_wait = _rate_limit_wait(e, now)
+        _close_http_error(e)
+        if rl_wait is not None:
+            _record_stat("rate_limits")
+            try:
+                with closing(_ensure_db(path)) as db, db:
+                    _write_meta(db, {"mediawiki_rate_limited_until": str(now + rl_wait)})
+            except sqlite3.Error, OSError:
+                pass
+        err_result: dict[str, Any] = {
+            "ok": False,
+            "cached": False,
+            "source": SOURCE,
+            "error": message,
+        }
+        if rl_wait is not None:
+            err_result["retry_after"] = rl_wait
+        flight.result = err_result
+        return err_result
+    finally:
+        with _updates_inflight_lock:
+            _updates_inflight.pop(key, None)
+        flight.event.set()
