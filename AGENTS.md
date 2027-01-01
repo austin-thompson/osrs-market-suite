@@ -1,6 +1,6 @@
 # Agent instructions
 
-Shared rules for any coding agent. [Copilot instructions](.github/copilot-instructions.md) carry the same guidance.
+Shared rules for any coding agent working in this repository.
 
 - Read the [roadmap](ROADMAP.md) and [Market design](docs/market.md) before changing Market.
 - Follow [ADR 0006](docs/adr-0006-responsible-api-usage.md) for all external data access. Before introducing or modifying network requests, verify provider usage guidance, evaluate aggregate traffic, document caching and failure behaviour, and cover request frequency and backoff with offline tests. Avoid unbounded retries, unnecessary polling and per-item requests where bulk endpoints exist.

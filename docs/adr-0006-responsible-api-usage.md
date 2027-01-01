@@ -35,7 +35,7 @@ Every external HTTP integration in the OSRS Market Suite must follow these princ
 ## Consequences
 
 - Provider-specific endpoints, cache TTLs and backoff constants are documented in [docs/market.md](market.md) so they can evolve without rewriting this ADR.
-- Coding agent instructions ([AGENTS.md](../AGENTS.md) and [.github/copilot-instructions.md](../.github/copilot-instructions.md)) require checking this ADR before adding or modifying any external network request.
+- Coding agent instructions ([AGENTS.md](../AGENTS.md)) require checking this ADR before adding or modifying any external network request.
 - Any future suite tool (Intelligence, Portfolio, Research) inherits these rules and should reuse cached observations rather than duplicating upstream polling.
 
 ## Revisit triggers
