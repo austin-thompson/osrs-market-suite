@@ -23,6 +23,9 @@ function makeNode(tag = "div") {
     children: [],
     parentElement: null,
     classList: {
+      add(name) {
+        classes.add(name);
+      },
       toggle(name, force) {
         if (force === undefined) {
           if (classes.has(name)) classes.delete(name);
@@ -96,7 +99,7 @@ function collectText(node) {
   return parts.join(" ");
 }
 
-function createHarness(fetchImpl, initialStorage = {}) {
+function createHarness(fetchImpl, initialStorage = {}, searchStr = "") {
   const elements = new Map();
   const store = new Map(Object.entries(initialStorage));
   const localStorage = {
@@ -108,7 +111,7 @@ function createHarness(fetchImpl, initialStorage = {}) {
     if (!elements.has(id)) {
       const node = makeNode(id === "per-page" ? "select" : "div");
       if (id === "per-page") node.value = "10";
-      if (id === "chart") node.getBoundingClientRect = () => ({left: 0, width: 480});
+      if (id === "chart") node.getBoundingClientRect = () => ({left: 0, width: 540});
       if (id.startsWith("sort-")) {
         const parent = makeNode("th");
         parent.append(node);
@@ -117,10 +120,12 @@ function createHarness(fetchImpl, initialStorage = {}) {
     }
     return elements.get(id);
   };
+  const body = makeNode("body");
 
   const ctx = {
     console,
     URL,
+    URLSearchParams,
     Date,
     Math,
     Number,
@@ -133,20 +138,23 @@ function createHarness(fetchImpl, initialStorage = {}) {
     JSON,
     encodeURIComponent,
     localStorage,
+    location: {search: searchStr},
     setInterval: () => 0,
     fetch: fetchImpl,
     document: {
+      body,
       getElementById: getEl,
       createElement: tag => makeNode(tag),
       createElementNS: (_ns, tag) => makeNode(tag),
       querySelectorAll: () => [],
-      activeElement: makeNode("body"),
+      activeElement: body,
     },
   };
   vm.runInNewContext(marketJsBody, ctx);
   ctx.__eval = expr => vm.runInContext(expr, ctx);
   ctx.__getEl = getEl;
   ctx.__storage = store;
+  ctx.__body = body;
   return ctx;
 }
 
@@ -485,4 +493,65 @@ test("index.html hides [hidden] flex containers and labels Acknowledge changes",
   const html = fs.readFileSync(path.join(marketDir, "index.html"), "utf8");
   assert.match(html, /\[hidden\]\s*\{\s*display:\s*none\s*!important\s*\}/);
   assert.match(html, /id="mark-checked"[^>]*>Acknowledge changes<\/button>/);
+});
+
+test("v0.7.0 alerts scope tab, quick filter chips, contextual tabs, and popout URL mode", async () => {
+  const fetchStub = async reqPath => {
+    if (reqPath === "/pins") return {ok: true, json: async () => [4151]};
+    if (reqPath === "/catalogue") {
+      return {ok: true, json: async () => ({
+        mode: "live", source: "OSRS Wiki", collected: 1800000000, daily_collected: 1800000000,
+        daily_error: null, last_error: null, now: 1800000060, threshold: 900,
+        items: [
+          sampleItem(),
+          sampleItem({
+            id: 11840, name: "Dragon boots",
+            high: {gp: 162300, traded: 1800000000, seconds: 60, status: "Recent"},
+            low: {gp: 157430, traded: 1800000000, seconds: 60, status: "Recent"},
+            daily: {volume: 1560, high_volume: 850, low_volume: 710, avg_high: 160000, avg_low: 155000, change_pct: 1.4, basis: "mid"},
+            metrics: {tax: 3246, tax_exempt: false, tax_capped: false, margin: 1624, roi_pct: 1.03, max_profit: 113680},
+          }),
+        ],
+      })};
+    }
+    if (reqPath === "/alerts") {
+      return {ok: true, json: async () => ({
+        alerts: [{id: 1, item_id: 11840, side: "high", direction: "above", threshold_gp: 160000, triggered: true, status: "Triggered", reason: null}],
+        triggered_count: 1,
+      })};
+    }
+    if (reqPath.includes("/history")) return {ok: true, json: async () => ({interval: "1h", collected: 1800000000, error: null, buckets: []})};
+    if (reqPath.includes("/events")) return {ok: true, json: async () => ({events: []})};
+    throw new Error("Unexpected request: " + reqPath);
+  };
+
+  // Normal mode: test Alerts scope tab, quick filter chip, and contextual tabs
+  const h = createHarness(fetchStub);
+  await h.__eval("start()");
+  h.__getEl("alerts-tab").onclick();
+  assert.equal(h.__eval("scopeMode"), "alerts");
+  assert.match(h.__getEl("count").textContent, /^1 item/);
+  assert.match(collectText(h.__getEl("rows")), /Dragon boots/);
+  assert.doesNotMatch(collectText(h.__getEl("rows")), /Abyssal whip/);
+
+  // Quick filter chip toggles Vol >= 1000
+  h.__getEl("all").onclick();
+  h.__getEl("chip-vol").onclick();
+  assert.equal(h.__eval("filters.minVolume"), 1000);
+  assert.equal(h.__getEl("chip-vol").getAttribute("aria-pressed"), "true");
+  assert.match(h.__getEl("count").textContent, /^1 item/);
+
+  // Contextual tabs toggle inspector panes
+  h.__getEl("tab-alerts").onclick();
+  assert.equal(h.__getEl("ctx-overview").hidden, true);
+  assert.equal(h.__getEl("ctx-alerts").hidden, false);
+  assert.equal(h.__getEl("ctx-events").hidden, true);
+
+  // Popout URL mode (?item=11840&popout=1) selects target item and adds popout-mode class
+  const pop = createHarness(fetchStub, {}, "?item=11840&popout=1");
+  await pop.__eval("start()");
+  assert.equal(pop.__body.classList.contains("popout-mode"), true);
+  assert.equal(pop.__eval("selectedId"), 11840);
+  assert.equal(pop.__getEl("name").textContent, "Dragon boots");
+  assert.ok(pop.__getEl("detail-sprite").children.length > 0);
 });

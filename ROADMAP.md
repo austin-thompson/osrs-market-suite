@@ -2,13 +2,9 @@
 
 ## Market product
 
-**M5 complete (v0.6.0 everyday usefulness).** [Run Market](README.md#getting-started) for live OSRS Wiki prices, a watchlist-first experience with persistent view/sort/filter/chart preferences, changes since your last check, opportunity filtering (volume, margin, ROI, max buy GP, recent quotes), sortable Activity (`24h Vol`, `vs 24h Avg`) and Margins (`Margin`, `ROI %`) views, pagination, local price alerts, manual official Jagex event markers, 4h buy limits, post-tax margins, and interactive historical price/volume charts with hover readouts and date ranges.
+**M6 complete (v0.7.0 UI/UX redesign).** [Run Market](README.md#getting-started) for a responsive trading-terminal interface with subtle Old School character (warm charcoal & antique gold palette, inline SVG item sprites, tabular figures), **Opportunities / Watchlist / Alerts** scopes, quick filter chips + advanced opportunity filtering, visible per-row freshness, compact Buy/Sell quote cards and post-tax margin summary, contextual **Overview / Alerts / Events** inspector tabs, interactive SVG charts with hover readouts and date ranges, and multi-monitor **Pop out ↗** item windows (`/?item=<id>&popout=1`).
 
-**Next — v0.7.0 (UI/UX redesign).** Before adding a second suite product, dedicate v0.7.0 to a proper visual and interaction redesign:
-- Distinctive visual identity (financial terminal clarity with subtle OSRS styling and item sprites).
-- Stronger typography, layout hierarchy, and information density.
-- Richer chart space and interactions.
-- Prototype 2–3 distinct layout directions and agree on a design before committing to implementation.
+**Next up is real-world evaluation.** Use Market v0.7.0 across desktop, narrow RuneLite side-by-side, and multi-monitor setups before scheduling the next release.
 
 The original simulated chart and sorting demo is available with `git show 00a1805:prototype/index.html`.
 
@@ -19,8 +15,9 @@ The original simulated chart and sorting demo is available with `git show 00a180
 | M3 · Complete MVP | Historical price and volume charts, sortable market table | Repeated buckets do not inflate volume, overlapping ranges agree, missing values sort last and selecting a row opens the right history |
 | M4 · Post-MVP utility | 24h volume & `vs 24h Avg`, local price alerts, manual Jagex event markers, buy limits & post-tax margins | Stale/unknown quotes suppress alerts, official URLs are allowlisted, GE tax rules are isolated and tested, and table views stay compact |
 | M5 · Everyday usefulness | Watchlist-first defaults & persistent preferences, changes since last visit, opportunity filtering, chart hover & date ranges | Preferences survive reload, stale quotes never fabricate visit deltas, filters combine cleanly, and chart hover/ranges/event context are covered by offline JS tests |
+| M6 · UI/UX redesign | Warm charcoal & gold design system, inline item sprites, quick filter chips, Alerts scope, contextual inspector tabs, responsive & multi-monitor pop-out windows | Prototyped 3 directions, preserved zero-dependency architecture and offline safety, and verified all UI flows with Node.js regression tests |
 
-**Beyond v0.7.0.** Leave subsequent releases unscheduled until both v0.6.0 and the v0.7.0 redesign are evaluated in real-world use. **Portfolio** remains the preferred candidate for a second suite product.
+**Beyond v0.7.0.** Leave subsequent releases unscheduled until v0.7.0 is evaluated in real-world use. **Portfolio** remains the preferred candidate for a second suite product.
 
 ## Suite roadmap
 
