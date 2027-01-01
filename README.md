@@ -38,9 +38,10 @@ date-range slices (`24H`, `7D`, `30D`, `ALL`). Scope, view, sort, filter, range,
 watchlist-first preferences persist locally in the browser.
 
 Price data in live mode is provided by the [OSRS Wiki Real-time Prices API](https://prices.runescape.wiki/).
+Market follows [ADR 0006](docs/adr-0006-responsible-api-usage.md) for responsible API usage: persistent local caching, bulk endpoints, single-flight history requests, `Retry-After` enforcement and capped exponential backoff.
 This is a fan-made tool and is not affiliated with Jagex Ltd.
 
-For runtime only use `requirements.txt`. See [design and storage](docs/market.md), [suite boundaries](docs/adr-0001-suite-boundaries.md) and [ADR 0005](docs/adr-0005-local-market.md).
+For runtime only use `requirements.txt`. See [design and storage](docs/market.md), [suite boundaries](docs/adr-0001-suite-boundaries.md), [ADR 0005](docs/adr-0005-local-market.md) and [ADR 0006](docs/adr-0006-responsible-api-usage.md).
 
 See the [roadmap](ROADMAP.md) for active scope.
 

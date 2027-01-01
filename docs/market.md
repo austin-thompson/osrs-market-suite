@@ -1,6 +1,6 @@
 # Market implementation guide
 
-[Decision 0005](adr-0005-local-market.md) | [Suite boundaries](adr-0001-suite-boundaries.md) | [Roadmap](../ROADMAP.md)
+[Decision 0005](adr-0005-local-market.md) | [Decision 0006](adr-0006-responsible-api-usage.md) | [Suite boundaries](adr-0001-suite-boundaries.md) | [Roadmap](../ROADMAP.md)
 
 ## Foundation
 
@@ -33,6 +33,17 @@ pins and Windows markers, then run the README checks.
 - Refresh runs through one operation both manually and on an in-process timer.
   HTTP parsing and SQL stay outside calculations (`market/test_boundaries.py` enforces
   module boundaries against root `debt.json`). See ADR 0005 for scaling triggers.
+- External API access follows [ADR 0006](adr-0006-responsible-api-usage.md):
+  - Bulk endpoints are cached in SQLite (`/mapping` 24h, `/24h` 1h, `/latest` 60s).
+  - Historical `/timeseries` requests are on-demand, cached for 5m–60m by interval
+    (including empty responses via `history_sync`), and coalesced across concurrent
+    callers (single-flight).
+  - Explicit rate limits (`HTTP 429` or `Retry-After` headers) persist a cooldown in
+    `sync_meta` honoured by both background and manual requests. Repeated background
+    failures apply capped exponential backoff (60s base, 900s cap) while preserving
+    cached data.
+  - Every outbound request sends a descriptive `User-Agent`, and offline tests verify
+    request budgets, caching, deduplication and backoff.
 
 Provider tests cover distinct trade, bucket and arrival times, a missing side, stale cached
 data and recovery after a failed refresh. Historical examples are available with
