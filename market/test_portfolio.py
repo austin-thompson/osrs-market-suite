@@ -343,6 +343,102 @@ class PortfolioStoreTest(unittest.TestCase):
         other = next(s for s in ws["breakdown"]["segments"] if s["key"] == "other")
         self.assertIsNone(other["gp"])
 
+    def test_transaction_corrections_analytics_and_backup_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "portfolio.sqlite3"
+            pos = portfolio_store.create_position(
+                db_path,
+                item_id=385,
+                category="flip",
+                quantity=1000,
+                unit_price_gp=850,
+                occurred_at=NOW - 7200,
+                now=NOW - 7200,
+            )
+            after_sell = portfolio_store.add_transaction(
+                db_path,
+                pos["id"],
+                side="sell",
+                quantity=1000,
+                unit_price_gp=900,
+                occurred_at=NOW - 3600,
+                now=NOW - 3600,
+            )
+            assert after_sell is not None
+            buy_tx_id = after_sell["transactions"][0]["id"]
+            sell_tx_id = after_sell["transactions"][1]["id"]
+
+            # Reject reducing buy qty below subsequent sell qty.
+            with self.assertRaises(ValueError):
+                portfolio_store.update_transaction(db_path, buy_tx_id, now=NOW, quantity=500)
+
+            # Valid edit on sell price recalculates GE tax and realized P&L.
+            edited = portfolio_store.update_transaction(
+                db_path, sell_tx_id, now=NOW, unit_price_gp=920
+            )
+            assert edited is not None
+            replayed = portfolio.replay_position(edited, edited["transactions"], now=NOW)
+            self.assertEqual(replayed["status"], "closed")
+            self.assertEqual(replayed["total_ge_tax_gp"], 1000 * ge_tax(920, 385))
+
+            # Analytics & growth attribution.
+            portfolio_store.create_wealth_snapshot(
+                db_path, bank_gp=100_000_000, recorded_at=NOW - 10_000, now=NOW - 10_000
+            )
+            portfolio_store.create_wealth_snapshot(
+                db_path, bank_gp=110_000_000, recorded_at=NOW, now=NOW
+            )
+            portfolio_store.create_wealth_event(
+                db_path,
+                title="Drop",
+                event_type="rare_drop",
+                occurred_at=NOW - 2000,
+                now=NOW - 2000,
+                value_gp=5_000_000,
+                wealth_impact="gain",
+            )
+            portfolio_store.create_wealth_event(
+                db_path,
+                title="Gear buy",
+                event_type="gear_acquisition",
+                occurred_at=NOW - 1000,
+                now=NOW - 1000,
+                value_gp=3_000_000,
+                wealth_impact="conversion",
+            )
+            analytics = portfolio.compute_analytics(
+                [replayed],
+                portfolio_store.list_wealth_snapshots(db_path),
+                portfolio_store.list_wealth_events(db_path),
+                now=NOW,
+            )
+            self.assertEqual(analytics["flips"]["completed_count"], 1)
+            self.assertEqual(analytics["flips"]["win_rate_pct"], 100.0)
+            self.assertEqual(analytics["attribution"]["total_growth_gp"], 10_000_000)
+            # Conversion event is excluded from wealth_events_net_gp.
+            self.assertEqual(analytics["attribution"]["wealth_events_net_gp"], 5_000_000)
+
+            # Delete sell tx reopens position; deleting last remaining tx is rejected.
+            reopened = portfolio_store.delete_transaction(db_path, sell_tx_id, now=NOW)
+            assert reopened is not None
+            self.assertEqual(len(reopened["transactions"]), 1)
+            with self.assertRaises(ValueError):
+                portfolio_store.delete_transaction(db_path, buy_tx_id, now=NOW)
+
+            # Backup export & restore into a fresh DB + reject corrupt backup.
+            backup = portfolio_store.export_backup(db_path, exported_at=NOW)
+            self.assertEqual(backup["schema"], 1)
+            db2 = Path(tmp) / "restored.sqlite3"
+            res = portfolio_store.restore_backup(db2, backup, now=NOW)
+            self.assertTrue(res["restored"])
+            self.assertEqual(len(portfolio_store.list_positions(db2)), 1)
+            self.assertEqual(len(portfolio_store.list_wealth_snapshots(db2)), 2)
+
+            with self.assertRaises(ValueError):
+                portfolio_store.restore_backup(db2, {"schema": 999}, now=NOW)
+            # Existing data remains intact after failed restore.
+            self.assertEqual(len(portfolio_store.list_positions(db2)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

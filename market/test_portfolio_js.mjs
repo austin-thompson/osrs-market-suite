@@ -272,3 +272,13 @@ test("Popout mode stays on Market tab even if Portfolio was last active", () => 
   h.win.osrsPortfolio.openTab("portfolio");
   assert.equal(h.body.classList.contains("portfolio-mode"), false);
 });
+
+test("openQuickTrade switches to Portfolio and prefills item and buy price", async () => {
+  const h = createHarness();
+  h.win.osrsPortfolio.openQuickTrade({id: 4151, name: "Abyssal whip", low: {gp: 1495200}});
+  await new Promise(r => setImmediate(r));
+  assert.equal(h.body.classList.contains("portfolio-mode"), true);
+  assert.equal(h.elements.get("pf-new-pos-card").hidden, false);
+  assert.equal(h.elements.get("pf-item-input").value, "Abyssal whip (4151)");
+  assert.equal(h.elements.get("pf-price").value, "1495200");
+});

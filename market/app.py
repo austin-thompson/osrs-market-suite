@@ -380,6 +380,15 @@ class TransactionCreate(BaseModel):
     notes: str = ""
 
 
+class TransactionUpdate(BaseModel):
+    side: Literal["buy", "sell"] | None = None
+    quantity: int | None = None
+    unit_price_gp: int | None = None
+    ge_tax_gp: int | None = None
+    occurred_at: int | None = None
+    notes: str | None = None
+
+
 class TagCreate(BaseModel):
     name: str
 
@@ -456,6 +465,9 @@ def get_portfolio() -> dict[str, Any]:
             "events": wealth_events,
         },
         "allocation": portfolio.compute_allocation(raw_alloc, evaluated),
+        "analytics": portfolio.compute_analytics(
+            evaluated, snapshots, wealth_events, now=_now_ts()
+        ),
         "tags": tags,
     }
 
@@ -742,6 +754,95 @@ def post_portfolio_rebalance() -> dict[str, Any]:
             raise HTTPException(400, str(exc)) from exc
         evaluated = _evaluate_positions(portfolio_store.list_positions(db_path))
     return portfolio.compute_allocation(saved, evaluated)
+
+
+@app.patch("/portfolio/transactions/{transaction_id}")
+def patch_portfolio_transaction(transaction_id: int, body: TransactionUpdate) -> dict[str, Any]:
+    fields = body.model_fields_set
+    kwargs: dict[str, Any] = {}
+    for key in ("side", "quantity", "unit_price_gp", "ge_tax_gp", "occurred_at", "notes"):
+        if key in fields:
+            kwargs[key] = getattr(body, key)
+    now_ts = _now_ts()
+    with _storage("Portfolio"):
+        try:
+            updated = portfolio_store.update_transaction(
+                _portfolio_db(), transaction_id, now=now_ts, **kwargs
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if updated is None:
+            raise HTTPException(404, "Transaction not found")
+        item = _current_item(int(updated["item_id"]))
+    return portfolio.replay_position(updated, updated["transactions"], item, now=now_ts)
+
+
+@app.delete("/portfolio/transactions/{transaction_id}")
+def remove_portfolio_transaction(transaction_id: int) -> dict[str, Any]:
+    now_ts = _now_ts()
+    with _storage("Portfolio"):
+        try:
+            updated = portfolio_store.delete_transaction(
+                _portfolio_db(), transaction_id, now=now_ts
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if updated is None:
+            raise HTTPException(404, "Transaction not found")
+        item = _current_item(int(updated["item_id"]))
+    return portfolio.replay_position(updated, updated["transactions"], item, now=now_ts)
+
+
+@app.get("/portfolio/analytics")
+def get_portfolio_analytics() -> dict[str, Any]:
+    with _storage("Portfolio"):
+        db_path = _portfolio_db()
+        evaluated = _evaluate_positions(portfolio_store.list_positions(db_path))
+        snapshots = portfolio_store.list_wealth_snapshots(db_path)
+        events = portfolio_store.list_wealth_events(db_path)
+    return portfolio.compute_analytics(evaluated, snapshots, events, now=_now_ts())
+
+
+@app.get("/portfolio/items/{item_id}")
+def get_portfolio_item_context(item_id: int) -> dict[str, Any]:
+    with _storage("Portfolio"):
+        raw = [
+            p for p in portfolio_store.list_positions(_portfolio_db()) if p["item_id"] == item_id
+        ]
+        evaluated = _evaluate_positions(raw)
+    trades: list[dict[str, Any]] = []
+    for pos in evaluated:
+        for tx in pos["transactions"]:
+            trades.append(
+                {
+                    "id": tx["id"],
+                    "position_id": pos["id"],
+                    "category": pos["category"],
+                    "side": tx["side"],
+                    "quantity": tx["quantity"],
+                    "unit_price_gp": tx["unit_price_gp"],
+                    "ge_tax_gp": tx["ge_tax_gp"],
+                    "occurred_at": tx["occurred_at"],
+                    "realized_pnl_gp": tx["realized_pnl_gp"],
+                }
+            )
+    trades.sort(key=lambda t: (t["occurred_at"], t["id"]))
+    return {"item_id": item_id, "positions": evaluated, "transactions": trades}
+
+
+@app.get("/portfolio/backup")
+def get_portfolio_backup() -> dict[str, Any]:
+    with _storage("Portfolio"):
+        return portfolio_store.export_backup(_portfolio_db(), exported_at=_now_ts())
+
+
+@app.post("/portfolio/backup")
+def post_portfolio_restore(payload: dict[str, Any]) -> dict[str, Any]:
+    with _storage("Portfolio"):
+        try:
+            return portfolio_store.restore_backup(_portfolio_db(), payload, now=_now_ts())
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/")

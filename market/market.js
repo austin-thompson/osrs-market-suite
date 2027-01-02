@@ -17,6 +17,8 @@ const modeLabel = byId("mode");
 const attribution = byId("attribution");
 const detailSprite = byId("detail-sprite");
 const detailPin = byId("detail-pin");
+const detailTradeBtn = byId("detail-trade-btn");
+const detailPortfolio = byId("detail-portfolio");
 const popoutBtn = byId("popout-btn");
 const ctxOverview = byId("ctx-overview");
 const ctxAlerts = byId("ctx-alerts");
@@ -139,7 +141,7 @@ let popoutMode = false, initialItemId = null;
 let mode = "offline", lastError = null, dailyCollected = null, dailyError = null, catalogueNow = null, hasLoaded = false;
 let sortKey = null, sortDir = 0; // 0 = none, 1 = asc, -1 = desc
 let interval = "1h", chartRange = "all", historyToken = 0, loadedHistoryKey = "";
-let lastHistory = null, lastItemEvents = [];
+let lastHistory = null, lastItemEvents = [], lastItemTrades = [];
 let page = 1, pageSize = Number(perPageSelect.value) || 25;
 let filters = {minVolume: null, minMargin: null, minRoi: null, maxCapital: null, recentOnly: false};
 let lastVisitBaseline = null;
@@ -763,6 +765,21 @@ function renderChart(history, events = []) {
     }, ev.stage.slice(0, 1).toUpperCase()));
     chartSvg.append(group);
   }
+  for (const tx of lastItemTrades) {
+    if (tx.occurred_at < minTs || tx.occurred_at > maxTs) continue;
+    const x = xForTs(tx.occurred_at);
+    const isBuy = tx.side === "buy";
+    const color = isBuy ? "#69c69b" : "#e57373";
+    const cy = isBuy ? priceTop + priceH - 6 : priceTop + 8;
+    const pts = isBuy
+      ? `${x.toFixed(1)},${cy - 5} ${(x + 4.5).toFixed(1)},${cy + 4} ${(x - 4.5).toFixed(1)},${cy + 4}`
+      : `${x.toFixed(1)},${cy + 5} ${(x + 4.5).toFixed(1)},${cy - 4} ${(x - 4.5).toFixed(1)},${cy - 4}`;
+    const group = svgEl("g");
+    const priceLabel = tx.unit_price_gp !== null ? gpCompact(tx.unit_price_gp) : "Unknown";
+    group.append(svgEl("title", `${tx.side.toUpperCase()} ${tx.quantity} @ ${priceLabel} (${tx.category}) · ${utcShort(tx.occurred_at)}`));
+    group.append(svgEl("polygon", {points: pts, fill: color, stroke: "#141716", "stroke-width": 0.8}));
+    chartSvg.append(group);
+  }
 
   const crosshair = svgEl("line", {
     x1: 0, y1: priceTop, x2: 0, y2: volTop + volH,
@@ -851,6 +868,8 @@ function select(item, forceHistory = false) {
     loadedHistoryKey = "";
     lastHistory = null;
     lastItemEvents = [];
+    lastItemTrades = [];
+    if (detailPortfolio) { detailPortfolio.hidden = true; detailPortfolio.replaceChildren(); }
     return;
   }
   for (const row of rows.children) {
@@ -872,6 +891,37 @@ function select(item, forceHistory = false) {
     detailPin.textContent = isPinned ? "★ Watching" : "☆ Watch";
     detailPin.disabled = watch.disabled;
     detailPin.onclick = () => toggle(item, detailPin);
+  }
+  if (detailTradeBtn) {
+    detailTradeBtn.onclick = () => {
+      if (globalThis.osrsPortfolio && globalThis.osrsPortfolio.openQuickTrade) {
+        globalThis.osrsPortfolio.openQuickTrade(item);
+      }
+    };
+  }
+  if (detailPortfolio) {
+    detailPortfolio.hidden = true;
+    detailPortfolio.replaceChildren();
+    lastItemTrades = [];
+    const targetId = item.id;
+    fetch("/portfolio/items/" + targetId).then(r => (r && r.ok ? r.json() : null)).then(ctx => {
+      if (!ctx || selectedId !== targetId) return;
+      lastItemTrades = Array.isArray(ctx.transactions) ? ctx.transactions : [];
+      const openPos = (ctx.positions || []).filter(p => p.status === "open");
+      if (openPos.length > 0) {
+        const box = element("div", "", "margin-bar");
+        const totalQty = openPos.reduce((acc, p) => acc + p.open_qty, 0);
+        const totalPnl = openPos.reduce((acc, p) => acc + (p.valuation?.instant?.unrealized_pnl_gp || 0), 0);
+        const left = element("div", "");
+        left.append(element("small", "My Portfolio position"));
+        left.append(element("div", `${totalQty.toLocaleString("en-US")} held · Instant P&L ${gpSigned(totalPnl)}`, "big " + signClass(totalPnl)));
+        const right = element("div", openPos.map(p => `${p.category}: ${p.open_qty}`).join(" · "), "meta");
+        box.append(left, right);
+        detailPortfolio.replaceChildren(box);
+        detailPortfolio.hidden = false;
+      }
+      if (lastHistory) renderChart(lastHistory, lastItemEvents);
+    }).catch(() => {});
   }
   if (popoutBtn) {
     popoutBtn.onclick = () => {
