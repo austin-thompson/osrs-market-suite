@@ -4,7 +4,9 @@
 
 **Market is complete through M7 (`v0.8.0`).** [Run Market](README.md#getting-started) for a responsive trading-terminal interface (warm charcoal & antique gold palette, inline SVG item sprites, tabular figures), **Opportunities / Watchlist / Alerts** scopes, quick filter chips and advanced opportunity filtering, visible per-row freshness, post-tax margins and buy limits, contextual **Overview / Alerts / Game Updates** inspector tabs with user-triggered OSRS Wiki change-history imports, interactive SVG charts with hover readouts and date ranges, multi-monitor **Pop out ↗** item windows (`/?item=<id>&popout=1`), and suite-wide responsible API caching and rate-limit compliance ([ADR 0006](docs/adr-0006-responsible-api-usage.md)).
 
-**Next up: Portfolio (`v0.9.0`–`v0.12.0`) toward `v1.0.0`.** Portfolio adds private investment tracking, flip performance, hybrid bank & wealth snapshots, wealth events and milestones (supporting both merchants and Ironman progression), and GP/% capital allocation inside the same local application while keeping personal financial data strictly isolated from Market's cache ([Portfolio design](docs/portfolio.md), [ADR 0007](docs/adr-0007-portfolio-architecture.md)). `v1.0.0` is reserved for explicit owner approval following real-world gameplay evaluation of Market and Portfolio together.
+**Portfolio is complete through M12 (`v0.9.0`–`v0.12.0`).** Portfolio adds private investment tracking, flip performance, hybrid bank & wealth snapshots, wealth events and milestones (supporting both merchants and Ironman progression), GP/% capital allocation, analytics, Market chart trade markers and JSON backup/restore inside the same local application while keeping personal financial data strictly isolated from Market's cache ([Portfolio design](docs/portfolio.md), [ADR 0007](docs/adr-0007-portfolio-architecture.md)).
+
+**Next up: real-world gameplay evaluation before `v1.0.0`.** `v1.0.0` is reserved for explicit owner approval after testing Market and Portfolio together across live sessions.
 
 The original simulated chart and sorting demo is available with `git show 00a1805:prototype/index.html`.
 
@@ -33,11 +35,11 @@ The original simulated chart and sorting demo is available with `git show 00a180
 
 ## Suite roadmap
 
-**Market** is live (`v0.8.0`) and **Portfolio** is in active development (`v0.9.0`–`v0.12.0`). **Intelligence** and **Research** remain deferred until a concrete need justifies their larger scope.
+**Market** (`v0.8.0`) and **Portfolio** (`v0.9.0`–`v0.12.0`) are implemented and ready for real-world gameplay evaluation before `v1.0.0`. **Intelligence** and **Research** remain deferred until a concrete need justifies their larger scope.
 
 | Candidate | Priority | Start when | Smallest useful connection |
 | --- | --- | --- | --- |
-| Portfolio | Active (`v0.9.0`–`v0.12.0`) | In progress | Value private positions from cached Market quotes without disclosing holdings |
+| Portfolio | Complete (`v0.9.0`–`v0.12.0`) | Ready for evaluation | Value private positions from cached Market quotes without disclosing holdings |
 | Intelligence | Deferred | Following proposals through release becomes repetitive | Link a dated Jagex event to an item chart. Defer community ingestion until access is approved |
 | Research | Deferred | A specific hypothesis and baseline can be tested | Replay a dated snapshot using only data available at the time |
 

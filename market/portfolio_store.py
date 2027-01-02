@@ -788,7 +788,12 @@ def restore_backup(
             eq_gp = int(s.get("equipped_gp", 0))
             inv_gp = int(s.get("inventory_gp", 0))
             ge_gp = int(s.get("ge_assets_gp", 0))
+            if min(bank_gp, eq_gp, inv_gp, ge_gp) < 0:
+                raise ValueError("Snapshot wealth components must be non-negative")
             total_gp = bank_gp + eq_gp + inv_gp + ge_gp
+            cash_gp = s.get("cash_gp")
+            if cash_gp is not None and (int(cash_gp) < 0 or int(cash_gp) > total_gp):
+                raise ValueError("Snapshot cash_gp must be within 0..total_wealth_gp")
             db.execute(
                 "INSERT INTO wealth_snapshots "
                 "(profile_id, bank_gp, equipped_gp, inventory_gp, ge_assets_gp, total_wealth_gp, "
