@@ -26,7 +26,7 @@ jobs:
       - run: python -m pip check
       - run: python -m ruff format --check .
       - run: python -m ruff check .
-      - run: python -m mypy wiki.py app.py catalogue.py store.py
+      - run: python -m mypy wiki.py app.py catalogue.py store.py portfolio.py portfolio_store.py
 
   market:
     runs-on: ubuntu-latest
@@ -41,4 +41,5 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest -v
       - run: node --check market.js
-      - run: node --test test_market_js.mjs
+      - run: node --check portfolio.js
+      - run: node --test test_market_js.mjs test_portfolio_js.mjs

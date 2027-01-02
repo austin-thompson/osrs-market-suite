@@ -27,7 +27,29 @@ RULES: dict[str, set[str]] = {
         "urllib.request",
         "urllib.error",
     },
-    "wiki.py": {"app", "fastapi"},
+    "wiki.py": {"app", "fastapi", "portfolio", "portfolio_store"},
+    "portfolio.py": {
+        "app",
+        "wiki",
+        "wikitext",
+        "store",
+        "portfolio_store",
+        "fastapi",
+        "sqlite3",
+        "http",
+        "urllib.request",
+        "urllib.error",
+    },
+    "portfolio_store.py": {
+        "app",
+        "wiki",
+        "wikitext",
+        "store",
+        "fastapi",
+        "http",
+        "urllib.request",
+        "urllib.error",
+    },
 }
 
 
