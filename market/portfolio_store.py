@@ -555,6 +555,311 @@ def add_transaction(
         return _hydrate_positions(db, [updated])[0]
 
 
+def update_transaction(
+    path: Path,
+    transaction_id: int,
+    *,
+    now: int,
+    side: Any = _UNSET,
+    quantity: Any = _UNSET,
+    unit_price_gp: Any = _UNSET,
+    ge_tax_gp: Any = _UNSET,
+    occurred_at: Any = _UNSET,
+    notes: Any = _UNSET,
+    profile_id: int = 1,
+) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    with closing(connect_db(path, writable=True)) as db, db:
+        if not _table_exists(db, "transactions"):
+            return None
+        tx_row = db.execute(
+            "SELECT id, position_id, side, quantity, unit_price_gp, ge_tax_gp, occurred_at, notes "
+            "FROM transactions WHERE profile_id = ? AND id = ?",
+            (profile_id, transaction_id),
+        ).fetchone()
+        if tx_row is None:
+            return None
+        pos_id = int(tx_row[1])
+        pos_row = db.execute(
+            f"SELECT {_POSITION_COLS} FROM positions WHERE profile_id = ? AND id = ?",
+            (profile_id, pos_id),
+        ).fetchone()
+        if pos_row is None:
+            return None
+        pos = _hydrate_positions(db, [pos_row])[0]
+        item_id = int(pos["item_id"])
+
+        new_side = tx_row[2] if side is _UNSET else side
+        new_qty = tx_row[3] if quantity is _UNSET else quantity
+        new_price = tx_row[4] if unit_price_gp is _UNSET else unit_price_gp
+        new_occurred = tx_row[6] if occurred_at is _UNSET else occurred_at
+        new_notes = (
+            tx_row[7] if notes is _UNSET else (notes.strip() if isinstance(notes, str) else "")
+        )
+
+        if new_side not in VALID_TX_SIDES:
+            raise ValueError(f"side must be one of {', '.join(VALID_TX_SIDES)}")
+        if not _is_int64(new_qty, min_value=1):
+            raise ValueError("quantity must be a positive integer")
+        if new_price is not None and not _is_int64(new_price, min_value=0):
+            raise ValueError("unit_price_gp must be a non-negative integer or null")
+        if not _is_int64(new_occurred, min_value=0):
+            raise ValueError("occurred_at must be a non-negative integer")
+
+        if new_side == "buy":
+            new_tax = 0
+        elif ge_tax_gp is _UNSET:
+            if new_price is None:
+                raise ValueError("Sell unit_price_gp cannot be null")
+            new_tax = ge_tax(new_price, item_id) * new_qty
+        else:
+            if not _is_int64(ge_tax_gp, min_value=0):
+                raise ValueError("ge_tax_gp must be a non-negative integer")
+            new_tax = ge_tax_gp
+
+        candidate_txs = []
+        for t in pos["transactions"]:
+            if int(t["id"]) == transaction_id:
+                candidate_txs.append(
+                    {
+                        **t,
+                        "side": new_side,
+                        "quantity": new_qty,
+                        "unit_price_gp": new_price,
+                        "ge_tax_gp": new_tax,
+                        "occurred_at": new_occurred,
+                        "notes": new_notes,
+                    }
+                )
+            else:
+                candidate_txs.append(t)
+        replay_position(pos, candidate_txs)
+
+        db.execute(
+            "UPDATE transactions SET side = ?, quantity = ?, unit_price_gp = ?, ge_tax_gp = ?, "
+            "occurred_at = ?, notes = ? WHERE id = ?",
+            (new_side, new_qty, new_price, new_tax, new_occurred, new_notes, transaction_id),
+        )
+        db.execute("UPDATE positions SET updated_at = ? WHERE id = ?", (now, pos_id))
+        updated = db.execute(
+            f"SELECT {_POSITION_COLS} FROM positions WHERE id = ?",
+            (pos_id,),
+        ).fetchone()
+        assert updated is not None
+        return _hydrate_positions(db, [updated])[0]
+
+
+def delete_transaction(
+    path: Path, transaction_id: int, *, now: int, profile_id: int = 1
+) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    with closing(connect_db(path, writable=True)) as db, db:
+        if not _table_exists(db, "transactions"):
+            return None
+        tx_row = db.execute(
+            "SELECT position_id FROM transactions WHERE profile_id = ? AND id = ?",
+            (profile_id, transaction_id),
+        ).fetchone()
+        if tx_row is None:
+            return None
+        pos_id = int(tx_row[0])
+        pos_row = db.execute(
+            f"SELECT {_POSITION_COLS} FROM positions WHERE profile_id = ? AND id = ?",
+            (profile_id, pos_id),
+        ).fetchone()
+        if pos_row is None:
+            return None
+        pos = _hydrate_positions(db, [pos_row])[0]
+        remaining = [t for t in pos["transactions"] if int(t["id"]) != transaction_id]
+        if not remaining:
+            raise ValueError(
+                "Cannot delete the only transaction on a position; delete the position"
+            )
+        replay_position(pos, remaining)
+
+        db.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
+        db.execute("UPDATE positions SET updated_at = ? WHERE id = ?", (now, pos_id))
+        updated = db.execute(
+            f"SELECT {_POSITION_COLS} FROM positions WHERE id = ?",
+            (pos_id,),
+        ).fetchone()
+        assert updated is not None
+        return _hydrate_positions(db, [updated])[0]
+
+
+def export_backup(path: Path, *, exported_at: int, profile_id: int = 1) -> dict[str, Any]:
+    return {
+        "schema": 1,
+        "exported_at": exported_at,
+        "profile": get_profile(path, profile_id=profile_id),
+        "tags": list_tags(path, profile_id=profile_id),
+        "positions": list_positions(path, profile_id=profile_id),
+        "wealth_snapshots": list_wealth_snapshots(path, profile_id=profile_id),
+        "wealth_events": list_wealth_events(path, profile_id=profile_id),
+        "capital_allocation": get_capital_allocation(path, profile_id=profile_id),
+    }
+
+
+def restore_backup(
+    path: Path, payload: dict[str, Any], *, now: int, profile_id: int = 1
+) -> dict[str, Any]:
+    if not isinstance(payload, dict) or payload.get("schema") != 1:
+        raise ValueError("Unsupported backup schema; expected schema = 1")
+    positions = payload.get("positions")
+    snapshots = payload.get("wealth_snapshots", [])
+    events = payload.get("wealth_events", [])
+    allocation = payload.get("capital_allocation")
+    if (
+        not isinstance(positions, list)
+        or not isinstance(snapshots, list)
+        or not isinstance(events, list)
+    ):
+        raise ValueError("Invalid backup payload structure")
+
+    # Validate every position replay before touching the database.
+    for pos in positions:
+        if not isinstance(pos, dict) or not isinstance(pos.get("transactions"), list):
+            raise ValueError("Invalid position entry in backup")
+        replay_position(
+            {
+                "id": int(pos.get("id", 0)),
+                "item_id": int(pos["item_id"]),
+                "category": pos["category"],
+                "created_at": int(pos.get("created_at", now)),
+                "updated_at": int(pos.get("updated_at", now)),
+            },
+            [
+                {**tx, "id": int(tx.get("id", idx + 1))}
+                for idx, tx in enumerate(pos["transactions"])
+            ],
+        )
+
+    with closing(connect_db(path, writable=True)) as db, db:
+        ensure_schema(db, now=now)
+        db.execute("DELETE FROM positions WHERE profile_id = ?", (profile_id,))
+        db.execute("DELETE FROM tags WHERE profile_id = ?", (profile_id,))
+        db.execute("DELETE FROM wealth_snapshots WHERE profile_id = ?", (profile_id,))
+        db.execute("DELETE FROM wealth_events WHERE profile_id = ?", (profile_id,))
+        db.execute("DELETE FROM capital_allocations WHERE profile_id = ?", (profile_id,))
+
+        for pos in positions:
+            cur = db.execute(
+                "INSERT INTO positions "
+                "(profile_id, item_id, category, target_sell_gp, notes, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    profile_id,
+                    int(pos["item_id"]),
+                    pos["category"],
+                    pos.get("target_sell_gp"),
+                    str(pos.get("notes", "")),
+                    int(pos.get("created_at", now)),
+                    int(pos.get("updated_at", now)),
+                ),
+            )
+            new_pid = int(cur.lastrowid or 0)
+            for tx in pos["transactions"]:
+                db.execute(
+                    "INSERT INTO transactions "
+                    "(profile_id, position_id, side, quantity, unit_price_gp, ge_tax_gp, "
+                    "occurred_at, notes, source, external_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        profile_id,
+                        new_pid,
+                        tx["side"],
+                        int(tx["quantity"]),
+                        tx.get("unit_price_gp"),
+                        int(tx.get("ge_tax_gp") or 0),
+                        int(tx["occurred_at"]),
+                        str(tx.get("notes", "")),
+                        tx.get("source", "manual"),
+                        tx.get("external_id"),
+                    ),
+                )
+            tag_names = [t["name"] if isinstance(t, dict) else str(t) for t in pos.get("tags", [])]
+            if tag_names:
+                _sync_position_tags(db, new_pid, tag_names, profile_id=profile_id)
+
+        for s in snapshots:
+            bank_gp = int(s["bank_gp"])
+            eq_gp = int(s.get("equipped_gp", 0))
+            inv_gp = int(s.get("inventory_gp", 0))
+            ge_gp = int(s.get("ge_assets_gp", 0))
+            total_gp = bank_gp + eq_gp + inv_gp + ge_gp
+            db.execute(
+                "INSERT INTO wealth_snapshots "
+                "(profile_id, bank_gp, equipped_gp, inventory_gp, ge_assets_gp, total_wealth_gp, "
+                "cash_gp, tracked_investments_gp, tracked_flips_gp, recorded_at, notes, source, "
+                "external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    profile_id,
+                    bank_gp,
+                    eq_gp,
+                    inv_gp,
+                    ge_gp,
+                    total_gp,
+                    s.get("cash_gp"),
+                    s.get("tracked_investments_gp"),
+                    s.get("tracked_flips_gp"),
+                    int(s["recorded_at"]),
+                    str(s.get("notes", "")),
+                    s.get("source", "manual"),
+                    s.get("external_id"),
+                ),
+            )
+
+        for ev in events:
+            db.execute(
+                "INSERT INTO wealth_events "
+                "(profile_id, title, event_type, occurred_at, item_id, quantity, value_gp, "
+                "wealth_impact, notes, source, external_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    profile_id,
+                    str(ev["title"]),
+                    str(ev["event_type"]),
+                    int(ev["occurred_at"]),
+                    ev.get("item_id"),
+                    ev.get("quantity"),
+                    ev.get("value_gp"),
+                    str(ev.get("wealth_impact", "neutral")),
+                    str(ev.get("notes", "")),
+                    ev.get("source", "manual"),
+                    ev.get("external_id"),
+                ),
+            )
+
+        if isinstance(allocation, dict):
+            db.execute(
+                "INSERT INTO capital_allocations "
+                "(profile_id, mode, reference_cash_gp, cash_reconciled_at, trading_budget_gp, "
+                "investment_budget_gp, flip_budget_gp, investment_pct, flip_pct, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    profile_id,
+                    allocation.get("mode", "gp"),
+                    allocation.get("reference_cash_gp"),
+                    allocation.get("cash_reconciled_at"),
+                    allocation.get("trading_budget_gp"),
+                    allocation.get("investment_budget_gp"),
+                    allocation.get("flip_budget_gp"),
+                    allocation.get("investment_pct"),
+                    allocation.get("flip_pct"),
+                    now,
+                ),
+            )
+
+    return {
+        "restored": True,
+        "positions": len(positions),
+        "wealth_snapshots": len(snapshots),
+        "wealth_events": len(events),
+    }
+
+
 def list_tags(path: Path, *, profile_id: int = 1) -> list[dict[str, Any]]:
     if not path.exists():
         return []

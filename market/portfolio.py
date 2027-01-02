@@ -521,3 +521,138 @@ def rebalance_allocation_values(
     if inv_gp is None and flip_gp is None:
         return None, None, None
     return (inv_gp or 0) + (flip_gp or 0), inv_gp, flip_gp
+
+
+def compute_analytics(
+    positions: list[dict[str, Any]],
+    snapshots: list[dict[str, Any]],
+    wealth_events: list[dict[str, Any]],
+    *,
+    now: int,
+) -> dict[str, Any]:
+    """Compute flip/investment performance analytics and wealth growth attribution."""
+    windows: dict[str, int | None] = {
+        "24h": 86400,
+        "7d": 7 * 86400,
+        "30d": 30 * 86400,
+        "all": None,
+    }
+    realized_by_period: dict[str, dict[str, int]] = {}
+    for key, secs in windows.items():
+        cutoff = None if secs is None else now - secs
+        flip_sum = 0
+        inv_sum = 0
+        for pos in positions:
+            cat = pos["category"]
+            for tx in pos.get("transactions", []):
+                if tx["side"] != "sell":
+                    continue
+                pnl = tx.get("realized_pnl_gp")
+                if pnl is None:
+                    continue
+                if cutoff is not None and int(tx["occurred_at"]) < cutoff:
+                    continue
+                if cat == "flip":
+                    flip_sum += int(pnl)
+                else:
+                    inv_sum += int(pnl)
+        realized_by_period[key] = {
+            "flips_gp": flip_sum,
+            "investments_gp": inv_sum,
+            "total_gp": flip_sum + inv_sum,
+        }
+
+    closed_flips = [p for p in positions if p["category"] == "flip" and p["status"] == "closed"]
+    known_closed_flips = [p for p in closed_flips if p["realized_pnl_gp"] is not None]
+    wins = sum(1 for p in known_closed_flips if int(p["realized_pnl_gp"]) > 0)
+    win_rate = round((wins / len(known_closed_flips)) * 100, 1) if known_closed_flips else None
+    avg_flip_profit = (
+        round(sum(int(p["realized_pnl_gp"]) for p in known_closed_flips) / len(known_closed_flips))
+        if known_closed_flips
+        else None
+    )
+    holds = [
+        int(p["holding_seconds"]) for p in closed_flips if p.get("holding_seconds") is not None
+    ]
+    avg_hold = round(sum(holds) / len(holds)) if holds else None
+
+    by_item: dict[int, dict[str, Any]] = {}
+    for pos in positions:
+        iid = int(pos["item_id"])
+        for tx in pos.get("transactions", []):
+            if tx["side"] != "sell" or tx.get("realized_pnl_gp") is None:
+                continue
+            entry = by_item.setdefault(
+                iid,
+                {
+                    "item_id": iid,
+                    "item_name": pos.get("item_name", f"Item {iid}"),
+                    "realized_pnl_gp": 0,
+                    "sell_count": 0,
+                },
+            )
+            entry["realized_pnl_gp"] += int(tx["realized_pnl_gp"])
+            entry["sell_count"] += 1
+    ranked_items = sorted(by_item.values(), key=lambda r: r["realized_pnl_gp"], reverse=True)
+
+    ordered_snaps = sorted(snapshots, key=lambda s: (s["recorded_at"], s["id"]))
+    attribution: dict[str, Any] | None = None
+    if len(ordered_snaps) >= 2:
+        start_s = ordered_snaps[0]
+        end_s = ordered_snaps[-1]
+        start_ts = int(start_s["recorded_at"])
+        end_ts = int(end_s["recorded_at"])
+        total_growth = int(end_s["total_wealth_gp"]) - int(start_s["total_wealth_gp"])
+        flip_pnl = 0
+        inv_pnl = 0
+        for pos in positions:
+            for tx in pos.get("transactions", []):
+                if tx["side"] != "sell" or tx.get("realized_pnl_gp") is None:
+                    continue
+                ts = int(tx["occurred_at"])
+                if start_ts < ts <= end_ts:
+                    if pos["category"] == "flip":
+                        flip_pnl += int(tx["realized_pnl_gp"])
+                    else:
+                        inv_pnl += int(tx["realized_pnl_gp"])
+        events_net = 0
+        for ev in wealth_events:
+            ts = int(ev["occurred_at"])
+            if not (start_ts < ts <= end_ts):
+                continue
+            val = ev.get("value_gp")
+            if val is None:
+                continue
+            if ev["wealth_impact"] == "gain":
+                events_net += int(val)
+            elif ev["wealth_impact"] == "loss":
+                events_net -= int(val)
+        unattributed = total_growth - flip_pnl - inv_pnl - events_net
+        attribution = {
+            "start_at": start_ts,
+            "end_at": end_ts,
+            "start_wealth_gp": int(start_s["total_wealth_gp"]),
+            "end_wealth_gp": int(end_s["total_wealth_gp"]),
+            "total_growth_gp": total_growth,
+            "realized_flip_pnl_gp": flip_pnl,
+            "realized_investment_pnl_gp": inv_pnl,
+            "wealth_events_net_gp": events_net,
+            "unattributed_gp": unattributed,
+        }
+
+    return {
+        "realized_by_period": realized_by_period,
+        "flips": {
+            "completed_count": len(closed_flips),
+            "winning_count": wins,
+            "win_rate_pct": win_rate,
+            "avg_profit_gp": avg_flip_profit,
+            "avg_hold_seconds": avg_hold,
+            "total_ge_tax_gp": sum(
+                int(p["total_ge_tax_gp"]) for p in positions if p["category"] == "flip"
+            ),
+        },
+        "top_items": ranked_items[:5],
+        "bottom_items": list(reversed(ranked_items[-5:])) if len(ranked_items) > 1 else [],
+        "attribution": attribution,
+    }

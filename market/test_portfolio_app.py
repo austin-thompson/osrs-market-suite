@@ -143,6 +143,45 @@ class PortfolioApiTest(unittest.TestCase):
         self.assertEqual(market_app.delete_portfolio_wealth_event(ev["id"]), {"deleted": ev["id"]})
         self.assertEqual(market_app.delete_portfolio_snapshot(snap["id"]), {"deleted": snap["id"]})
 
+    def test_analytics_item_context_tx_corrections_and_backup_endpoints(self):
+        pos = market_app.create_portfolio_position(
+            market_app.PositionCreate(
+                item_id=4151, category="flip", quantity=5, unit_price_gp=1_450_000
+            )
+        )
+        sold = market_app.add_portfolio_transaction(
+            pos["id"],
+            market_app.TransactionCreate(side="sell", quantity=5, unit_price_gp=1_530_000),
+        )
+        sell_id = sold["transactions"][1]["id"]
+
+        ctx = market_app.get_portfolio_item_context(4151)
+        self.assertEqual(len(ctx["transactions"]), 2)
+        self.assertEqual(ctx["transactions"][0]["side"], "buy")
+        self.assertEqual(ctx["transactions"][1]["side"], "sell")
+
+        patched = market_app.patch_portfolio_transaction(
+            sell_id, market_app.TransactionUpdate(unit_price_gp=1_540_000)
+        )
+        self.assertGreater(patched["realized_pnl_gp"], sold["realized_pnl_gp"])
+
+        analytics = market_app.get_portfolio_analytics()
+        self.assertEqual(analytics["flips"]["completed_count"], 1)
+
+        backup = market_app.get_portfolio_backup()
+        self.assertEqual(backup["schema"], 1)
+        restored = market_app.post_portfolio_restore(backup)
+        self.assertTrue(restored["restored"])
+
+        with self.assertRaises(HTTPException) as err:
+            market_app.post_portfolio_restore({"schema": 2})
+        self.assertEqual(err.exception.status_code, 400)
+
+        reopened = market_app.remove_portfolio_transaction(
+            market_app.get_portfolio_item_context(4151)["transactions"][1]["id"]
+        )
+        self.assertEqual(reopened["open_qty"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

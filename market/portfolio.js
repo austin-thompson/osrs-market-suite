@@ -563,6 +563,23 @@
       }
     }
 
+    // Growth attribution drill-down when 2+ snapshots exist.
+    const attr = state.data.analytics?.attribution;
+    if (attr) {
+      const attrCard = el("div", null, "pf-form-card");
+      attrCard.append(el("strong", "Wealth growth attribution (earliest → latest snapshot)"));
+      const attrKpis = el("div", null, "pf-kpis");
+      attrKpis.append(
+        kpiCard("Total growth", gpSigned(attr.total_growth_gp), `${gpCompact(attr.start_wealth_gp)} → ${gpCompact(attr.end_wealth_gp)}`, signClass(attr.total_growth_gp)),
+        kpiCard("Realized flips", gpSigned(attr.realized_flip_pnl_gp), "Recorded sells", signClass(attr.realized_flip_pnl_gp)),
+        kpiCard("Realized investments", gpSigned(attr.realized_investment_pnl_gp), "Recorded sells", signClass(attr.realized_investment_pnl_gp)),
+        kpiCard("Wealth events (net)", gpSigned(attr.wealth_events_net_gp), "Gains minus losses", signClass(attr.wealth_events_net_gp)),
+        kpiCard("Other / unattributed", gpSigned(attr.unattributed_gp), "PvM, drops, unrealized", signClass(attr.unattributed_gp))
+      );
+      attrCard.append(attrKpis);
+      body.append(attrCard);
+    }
+
     // Capital Allocation panel (GP default + % toggle + Rebalance).
     const allocBox = el("div", null, "pf-form-card");
     const allocHead = el("div", null, "pf-subbar");
@@ -856,12 +873,26 @@
     const mode = state.layout.valuation;
     const side = sum[mode];
 
+    const analytics = state.data.analytics;
+    const flipStats = analytics?.flips;
+    const byPeriod = analytics?.realized_by_period;
     const kpis = el("div", null, "pf-kpis");
     kpis.append(
       kpiCard("Active capital", gpCompact(sum.capital_deployed_gp), `${sum.open_count} active`),
-      kpiCard("Realized P&L", gpSigned(sum.realized_pnl_gp), `${sum.closed_count} closed`, signClass(sum.realized_pnl_gp)),
-      kpiCard("Unrealized P&L", gpSigned(side.unrealized_pnl_gp), pctSigned(side.unrealized_roi_pct), signClass(side.unrealized_pnl_gp)),
-      kpiCard("GE tax paid", gpCompact(sum.total_ge_tax_gp), "Recorded sells")
+      kpiCard(
+        "Realized P&L (30D / All)",
+        byPeriod ? `${gpSigned(byPeriod["30d"].flips_gp)} / ${gpSigned(byPeriod.all.flips_gp)}` : gpSigned(sum.realized_pnl_gp),
+        byPeriod ? `24H: ${gpSigned(byPeriod["24h"].flips_gp)} · 7D: ${gpSigned(byPeriod["7d"].flips_gp)}` : `${sum.closed_count} closed`,
+        signClass(sum.realized_pnl_gp)
+      ),
+      kpiCard(
+        "Win rate / Avg flip",
+        flipStats && flipStats.win_rate_pct !== null ? `${flipStats.win_rate_pct}%` : "—",
+        flipStats && flipStats.avg_profit_gp !== null
+          ? `Avg: ${gpSigned(flipStats.avg_profit_gp)} · Hold: ${formatDuration(flipStats.avg_hold_seconds)}`
+          : `${sum.closed_count} completed`
+      ),
+      kpiCard("GE tax paid", gpCompact(sum.total_ge_tax_gp), `Unrealized: ${gpSigned(side.unrealized_pnl_gp)}`)
     );
     body.append(kpis);
 
@@ -1034,7 +1065,45 @@
           ? `P&L ${gpSigned(tx.realized_pnl_gp)} · `
           : "") + formatUtc(tx.occurred_at);
       const right = el("span", rightText, signClass(tx.realized_pnl_gp));
-      row.append(left, right);
+      const txBtns = el("span", null, "pf-toolbar-group");
+      const editBtn = el("button", "Edit");
+      editBtn.type = "button";
+      editBtn.addEventListener("click", async () => {
+        const nextQty = globalThis.prompt ? globalThis.prompt("Quantity:", String(tx.quantity)) : null;
+        if (nextQty === null) return;
+        const nextPrice = globalThis.prompt
+          ? globalThis.prompt("Unit price (GP):", tx.unit_price_gp !== null ? String(tx.unit_price_gp) : "")
+          : null;
+        if (nextPrice === null) return;
+        setError("");
+        try {
+          await apiJson(`/portfolio/transactions/${tx.id}`, {
+            method: "PATCH",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+              quantity: Number(nextQty),
+              unit_price_gp: nextPrice === "" ? null : Number(nextPrice),
+            }),
+          });
+          await loadPortfolio();
+        } catch (err) {
+          setError(err.message);
+        }
+      });
+      const delTxBtn = el("button", "×");
+      delTxBtn.type = "button";
+      delTxBtn.title = "Delete transaction";
+      delTxBtn.addEventListener("click", async () => {
+        setError("");
+        try {
+          await apiJson(`/portfolio/transactions/${tx.id}`, {method: "DELETE"});
+          await loadPortfolio();
+        } catch (err) {
+          setError(err.message);
+        }
+      });
+      txBtns.append(right, editBtn, delTxBtn);
+      row.append(left, txBtns);
       txList.append(row);
     }
     card.append(txList);
@@ -1075,10 +1144,51 @@
     const btnPatient = byId("pf-val-patient");
     const btnTags = byId("pf-toggle-tags");
     const btnRefresh = byId("pf-refresh-btn");
+    const btnExport = byId("pf-export-btn");
+    const btnRestore = byId("pf-restore-btn");
+    const fileRestore = byId("pf-restore-file");
     if (btnInstant) btnInstant.addEventListener("click", () => setValuationMode("instant"));
     if (btnPatient) btnPatient.addEventListener("click", () => setValuationMode("patient"));
     if (btnTags) btnTags.addEventListener("click", () => toggleShowTags());
     if (btnRefresh) btnRefresh.addEventListener("click", () => loadPortfolio());
+    if (btnExport) {
+      btnExport.addEventListener("click", async () => {
+        setError("");
+        try {
+          const backup = await apiJson("/portfolio/backup");
+          const blob = new Blob([JSON.stringify(backup, null, 2)], {type: "application/json"});
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `osrs-portfolio-backup-${new Date().toISOString().slice(0, 10)}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          setError(err.message);
+        }
+      });
+    }
+    if (btnRestore && fileRestore) {
+      btnRestore.addEventListener("click", () => fileRestore.click());
+      fileRestore.addEventListener("change", async () => {
+        const file = fileRestore.files && fileRestore.files[0];
+        if (!file) return;
+        setError("");
+        try {
+          const parsed = JSON.parse(await file.text());
+          await apiJson("/portfolio/backup", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(parsed),
+          });
+          await loadPortfolio();
+        } catch (err) {
+          setError(err.message || "Invalid backup JSON");
+        } finally {
+          fileRestore.value = "";
+        }
+      });
+    }
 
     const newBtn = byId("pf-new-pos-btn");
     const newCard = byId("pf-new-pos-card");
@@ -1194,8 +1304,22 @@
     }
   }
 
+  function openQuickTrade(item) {
+    setTab("portfolio");
+    const newCard = byId("pf-new-pos-card");
+    if (newCard) newCard.hidden = false;
+    const itemIn = byId("pf-item-input");
+    if (itemIn && item) itemIn.value = `${item.name} (${item.id})`;
+    const priceIn = byId("pf-price");
+    if (priceIn && item && item.low && item.low.gp !== null && item.low.gp !== undefined) {
+      priceIn.value = String(item.low.gp);
+    }
+    ensureCatalogueItems();
+  }
+
   window.osrsPortfolio = {
     openTab: setTab,
+    openQuickTrade,
     loadPortfolio,
     moveSection,
     toggleSection,

@@ -364,11 +364,13 @@ body.portfolio-mode .search-wrap{display:none!important}
         </div>
         <div class="detail-actions">
           <button id="detail-pin" type="button">☆ Watch</button>
+          <button id="detail-trade-btn" type="button" title="Log a Portfolio trade for this item">+ Trade</button>
           <button id="popout-btn" type="button" title="Open independent chart window">Pop out ↗</button>
         </div>
       </div>
 
       <div id="quotes"></div>
+      <div id="detail-portfolio" hidden></div>
 
       <div class="history-box">
         <div class="chart-bar">
@@ -461,6 +463,9 @@ body.portfolio-mode .search-wrap{display:none!important}
       </div>
       <div class="pf-toolbar-group">
         <button id="pf-new-pos-btn" type="button">+ New position</button>
+        <button id="pf-export-btn" type="button" title="Download Portfolio JSON backup">Export</button>
+        <button id="pf-restore-btn" type="button" title="Restore Portfolio from JSON backup">Restore</button>
+        <input id="pf-restore-file" type="file" accept="application/json,.json" hidden>
         <button id="pf-refresh-btn" type="button">Refresh</button>
       </div>
     </div>
