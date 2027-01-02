@@ -431,14 +431,423 @@
     body.append(buildPositionsTable(list, false));
   }
 
+  function svgEl(tag, attrs = {}) {
+    const node = document.createElementNS
+      ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+      : document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  }
+
+  function renderWealthChart(snapshots, events) {
+    const svg = svgEl("svg", {
+      class: "pf-wealth-chart",
+      viewBox: "0 0 640 160",
+      role: "img",
+      "aria-label": "Historical total wealth and wealth events",
+    });
+    if (!snapshots || snapshots.length === 0) {
+      const txt = svgEl("text", {x: 320, y: 84, "text-anchor": "middle", fill: "#8f9a94", "font-size": 12});
+      txt.textContent = "Record your first wealth snapshot to plot wealth history.";
+      svg.append(txt);
+      return svg;
+    }
+    const padL = 56;
+    const padR = 16;
+    const padT = 16;
+    const padB = 24;
+    const w = 640 - padL - padR;
+    const h = 160 - padT - padB;
+    const ordered = [...snapshots].sort((a, b) => a.recorded_at - b.recorded_at || a.id - b.id);
+    const minT = ordered[0].recorded_at;
+    const maxT = Math.max(ordered[ordered.length - 1].recorded_at, minT + 1);
+    const vals = ordered.map(s => s.total_wealth_gp);
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals, minV + 1);
+    const xOf = t => padL + ((t - minT) / (maxT - minT)) * w;
+    const yOf = v => padT + h - ((v - minV) / (maxV - minV)) * h;
+
+    // Horizontal guide labels.
+    const topLbl = svgEl("text", {x: padL - 6, y: padT + 4, "text-anchor": "end", fill: "#8f9a94", "font-size": 10});
+    topLbl.textContent = gpCompact(maxV);
+    const botLbl = svgEl("text", {x: padL - 6, y: padT + h + 3, "text-anchor": "end", fill: "#8f9a94", "font-size": 10});
+    botLbl.textContent = gpCompact(minV);
+    svg.append(topLbl, botLbl);
+
+    const pts = ordered.map(s => `${xOf(s.recorded_at).toFixed(1)},${yOf(s.total_wealth_gp).toFixed(1)}`).join(" ");
+    svg.append(svgEl("polyline", {points: pts, fill: "none", stroke: "#d4a853", "stroke-width": 2.2}));
+    for (const s of ordered) {
+      const c = svgEl("circle", {cx: xOf(s.recorded_at).toFixed(1), cy: yOf(s.total_wealth_gp).toFixed(1), r: 3.5, fill: "#d4a853"});
+      svg.append(c);
+    }
+
+    // Plot Wealth Event markers within the chart's time span.
+    const impactColors = {gain: "#69c69b", loss: "#e57373", conversion: "#d4a853", neutral: "#9aa8a1"};
+    for (const ev of events || []) {
+      if (ev.occurred_at < minT || ev.occurred_at > maxT) continue;
+      const ex = xOf(ev.occurred_at);
+      const color = impactColors[ev.wealth_impact] || "#9aa8a1";
+      svg.append(svgEl("line", {x1: ex.toFixed(1), y1: padT, x2: ex.toFixed(1), y2: padT + h, stroke: color, "stroke-dasharray": "3 3", "stroke-opacity": 0.5}));
+      svg.append(svgEl("polygon", {points: `${ex.toFixed(1)},${padT - 5} ${(ex + 4).toFixed(1)},${padT} ${ex.toFixed(1)},${padT + 5} ${(ex - 4).toFixed(1)},${padT}`, fill: color}));
+    }
+    return svg;
+  }
+
   function renderBankSection(body) {
-    body.append(
-      el(
-        "p",
-        "Bank & Wealth snapshots, wealth history chart, Wealth Events (for merchants & Ironmen) and GP/% capital allocation arrive in v0.10.0. You can already reorder or collapse this section.",
-        "pf-placeholder"
+    const wealth = state.data.wealth || {summary: {latest: null, deltas: {}, breakdown: null}, snapshots: [], events: []};
+    const alloc = state.data.allocation || {configured: false, mode: "gp"};
+    const sum = wealth.summary || {};
+    const latest = sum.latest;
+    const deltas = sum.deltas || {};
+
+    // Top wealth KPI strip.
+    const kpis = el("div", null, "pf-kpis");
+    kpis.append(
+      kpiCard(
+        "Total wealth",
+        latest ? gpCompact(latest.total_wealth_gp) : "No snapshot",
+        latest ? `Updated ${formatUtc(latest.recorded_at)}` : "Bank + Gear + Inv + GE"
+      ),
+      kpiCard(
+        "Estimated cash",
+        alloc.estimated_cash_gp !== null && alloc.estimated_cash_gp !== undefined
+          ? gpCompact(alloc.estimated_cash_gp)
+          : latest && latest.cash_gp !== null
+            ? gpCompact(latest.cash_gp)
+            : "—",
+        alloc.reference_cash_gp !== null && alloc.reference_cash_gp !== undefined
+          ? `Reconciled: ${gpCompact(alloc.reference_cash_gp)}`
+          : "Included in total"
+      ),
+      kpiCard(
+        "7D change",
+        deltas["7d"] ? gpSigned(deltas["7d"].delta_gp) : "—",
+        deltas["7d"] ? pctSigned(deltas["7d"].delta_pct) : "Need 2+ snapshots",
+        signClass(deltas["7d"]?.delta_gp)
+      ),
+      kpiCard(
+        "30D / All change",
+        deltas["30d"] ? gpSigned(deltas["30d"].delta_gp) : deltas.all ? gpSigned(deltas.all.delta_gp) : "—",
+        deltas["30d"] ? pctSigned(deltas["30d"].delta_pct) : deltas.all ? pctSigned(deltas.all.delta_pct) : "",
+        signClass(deltas["30d"]?.delta_gp ?? deltas.all?.delta_gp)
       )
     );
+    body.append(kpis);
+
+    // SVG Wealth History chart with Wealth Event markers.
+    body.append(renderWealthChart(wealth.snapshots, wealth.events));
+
+    // Non-double-counted Asset Breakdown.
+    if (sum.breakdown && sum.breakdown.total_wealth_gp > 0) {
+      const bd = sum.breakdown;
+      const colors = {cash: "#69c69b", equipment: "#7aa2f7", investments: "#d4a853", flips: "#e0af68", other: "#4b5954"};
+      if (bd.overlap_warning) {
+        body.append(
+          el(
+            "div",
+            "Tracked components exceed the latest wealth snapshot total. Record a fresh snapshot to reconcile asset breakdown without double-counting.",
+            "pf-warn"
+          )
+        );
+      } else {
+        const track = el("div", null, "pf-bar-track");
+        const legend = el("div", null, "pf-tags");
+        for (const seg of bd.segments) {
+          if (!seg.gp || seg.gp <= 0 || seg.pct === null) continue;
+          const bar = el("div", null, "pf-bar-seg");
+          bar.style = `width:${seg.pct}%;background:${colors[seg.key] || "#666"}`;
+          track.append(bar);
+          legend.append(el("span", `${seg.label}: ${gpCompact(seg.gp)} (${seg.pct}%)`, "pf-tag"));
+        }
+        body.append(track, legend);
+      }
+    }
+
+    // Capital Allocation panel (GP default + % toggle + Rebalance).
+    const allocBox = el("div", null, "pf-form-card");
+    const allocHead = el("div", null, "pf-subbar");
+    allocHead.append(el("strong", "Capital allocation"));
+    const allocBtns = el("div", null, "pf-toolbar-group");
+    const allocDisplayMode = state.allocDisplayMode || alloc.mode || "gp";
+    const modeSeg = el("div", null, "seg");
+    const gpBtn = el("button", "GP");
+    gpBtn.type = "button";
+    gpBtn.setAttribute("aria-pressed", String(allocDisplayMode === "gp"));
+    gpBtn.addEventListener("click", () => {
+      state.allocDisplayMode = "gp";
+      render();
+    });
+    const pctBtn = el("button", "%");
+    pctBtn.type = "button";
+    pctBtn.setAttribute("aria-pressed", String(allocDisplayMode === "pct"));
+    pctBtn.addEventListener("click", () => {
+      state.allocDisplayMode = "pct";
+      render();
+    });
+    modeSeg.append(gpBtn, pctBtn);
+
+    const rebalanceBtn = el("button", "Rebalance");
+    rebalanceBtn.type = "button";
+    rebalanceBtn.disabled = !(alloc.configured && alloc.reference_cash_gp !== null && (alloc.investment_pct !== null || alloc.flip_pct !== null));
+    rebalanceBtn.addEventListener("click", async () => {
+      setError("");
+      try {
+        await apiJson("/portfolio/allocation/rebalance", {method: "POST"});
+        await loadPortfolio();
+      } catch (err) {
+        setError(err.message);
+      }
+    });
+    allocBtns.append(modeSeg, rebalanceBtn);
+    allocHead.append(allocBtns);
+    allocBox.append(allocHead);
+
+    const allocGrid = el("div", null, "pf-alloc-grid");
+    const makeAllocBar = (label, deployed, budget, pct, isOver) => {
+      const card = el("div", null, "pf-alloc-card");
+      const ratio = budget && budget > 0 ? Math.min(100, Math.round((deployed / budget) * 100)) : 0;
+      const budgetTxt =
+        allocDisplayMode === "pct" && pct !== null && pct !== undefined
+          ? `${pct}% (${gpCompact(budget)})`
+          : `${gpCompact(budget)}` + (pct !== null && pct !== undefined ? ` (${pct}%)` : "");
+      card.append(
+        el("small", `${label} · Budget: ${budget !== null && budget !== undefined ? budgetTxt : "Not set"}`),
+        el("strong", `Deployed: ${gpCompact(deployed)} · Avail: ${budget !== null && budget !== undefined ? gpSigned(budget - deployed) : "—"}`, isOver ? "neg" : "")
+      );
+      const prog = el("div", null, "pf-progress" + (isOver ? " over" : ""));
+      const fill = document.createElement("i");
+      fill.style = `width:${ratio}%`;
+      prog.append(fill);
+      card.append(prog);
+      return card;
+    };
+    allocGrid.append(
+      makeAllocBar("Investments", alloc.investment_deployed_gp || 0, alloc.investment_budget_gp, alloc.investment_pct, Boolean(alloc.over_budget?.investment)),
+      makeAllocBar("Flips", alloc.flip_deployed_gp || 0, alloc.flip_budget_gp, alloc.flip_pct, Boolean(alloc.over_budget?.flip)),
+      kpiCard(
+        "Unallocated cash",
+        alloc.unallocated_cash_gp !== null && alloc.unallocated_cash_gp !== undefined ? gpCompact(alloc.unallocated_cash_gp) : "—",
+        alloc.trading_budget_gp !== null && alloc.trading_budget_gp !== undefined ? `Trading budget: ${gpCompact(alloc.trading_budget_gp)}` : "Optional"
+      )
+    );
+    allocBox.append(allocGrid);
+
+    // Inline budget editor.
+    const allocForm = document.createElement("form");
+    allocForm.className = "pf-form-grid";
+    const refCashIn = document.createElement("input");
+    refCashIn.type = "number";
+    refCashIn.min = "0";
+    refCashIn.placeholder = "Confirmed cash (GP)";
+    if (alloc.reference_cash_gp !== null && alloc.reference_cash_gp !== undefined) refCashIn.value = String(alloc.reference_cash_gp);
+    const invIn = document.createElement("input");
+    invIn.type = "number";
+    invIn.min = "0";
+    invIn.step = allocDisplayMode === "pct" ? "0.1" : "1";
+    invIn.placeholder = allocDisplayMode === "pct" ? "Investments %" : "Investments budget (GP)";
+    if (allocDisplayMode === "pct" && alloc.investment_pct !== null && alloc.investment_pct !== undefined) invIn.value = String(alloc.investment_pct);
+    else if (allocDisplayMode === "gp" && alloc.investment_budget_gp !== null && alloc.investment_budget_gp !== undefined) invIn.value = String(alloc.investment_budget_gp);
+    const flipIn = document.createElement("input");
+    flipIn.type = "number";
+    flipIn.min = "0";
+    flipIn.step = allocDisplayMode === "pct" ? "0.1" : "1";
+    flipIn.placeholder = allocDisplayMode === "pct" ? "Flips %" : "Flips budget (GP)";
+    if (allocDisplayMode === "pct" && alloc.flip_pct !== null && alloc.flip_pct !== undefined) flipIn.value = String(alloc.flip_pct);
+    else if (allocDisplayMode === "gp" && alloc.flip_budget_gp !== null && alloc.flip_budget_gp !== undefined) flipIn.value = String(alloc.flip_budget_gp);
+    const saveAllocBtn = el("button", "Save budget");
+    saveAllocBtn.type = "submit";
+    allocForm.append(refCashIn, invIn, flipIn, saveAllocBtn);
+    allocForm.addEventListener("submit", async ev => {
+      ev.preventDefault();
+      setError("");
+      const refCash = refCashIn.value !== "" ? Number(refCashIn.value) : null;
+      const payload = {mode: allocDisplayMode, reference_cash_gp: refCash};
+      if (allocDisplayMode === "pct") {
+        payload.investment_pct = invIn.value !== "" ? Number(invIn.value) : null;
+        payload.flip_pct = flipIn.value !== "" ? Number(flipIn.value) : null;
+      } else {
+        payload.investment_budget_gp = invIn.value !== "" ? Number(invIn.value) : null;
+        payload.flip_budget_gp = flipIn.value !== "" ? Number(flipIn.value) : null;
+        if (refCash && refCash > 0) {
+          if (payload.investment_budget_gp !== null) payload.investment_pct = Number(((payload.investment_budget_gp / refCash) * 100).toFixed(2));
+          if (payload.flip_budget_gp !== null) payload.flip_pct = Number(((payload.flip_budget_gp / refCash) * 100).toFixed(2));
+        }
+      }
+      try {
+        await apiJson("/portfolio/allocation", {
+          method: "PUT",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(payload),
+        });
+        await loadPortfolio();
+      } catch (err) {
+        setError(err.message);
+      }
+    });
+    allocBox.append(allocForm);
+    body.append(allocBox);
+
+    // Side-by-side Snapshot & Wealth Events forms + timelines.
+    const split = el("div", null, "pf-split");
+
+    // 1. Wealth Snapshot form & recent list.
+    const snapBox = el("div", null, "pf-form-card");
+    snapBox.append(el("strong", "Record wealth snapshot"));
+    const snapForm = document.createElement("form");
+    snapForm.className = "pf-form-grid";
+    const fBank = document.createElement("input");
+    fBank.type = "number";
+    fBank.min = "0";
+    fBank.placeholder = "Bank value (GP)";
+    fBank.required = true;
+    const fGear = document.createElement("input");
+    fGear.type = "number";
+    fGear.min = "0";
+    fGear.placeholder = "Equipped gear (GP)";
+    const fInv = document.createElement("input");
+    fInv.type = "number";
+    fInv.min = "0";
+    fInv.placeholder = "Inventory (GP)";
+    const fGe = document.createElement("input");
+    fGe.type = "number";
+    fGe.min = "0";
+    fGe.placeholder = "GE assets (GP)";
+    const fCash = document.createElement("input");
+    fCash.type = "number";
+    fCash.min = "0";
+    fCash.placeholder = "Cash stack (included in total)";
+    const fNote = document.createElement("input");
+    fNote.type = "text";
+    fNote.placeholder = "Notes (optional)";
+    const fSubmit = el("button", "Save snapshot");
+    fSubmit.type = "submit";
+    snapForm.append(fBank, fGear, fInv, fGe, fCash, fNote, fSubmit);
+    snapForm.addEventListener("submit", async ev => {
+      ev.preventDefault();
+      setError("");
+      try {
+        await apiJson("/portfolio/snapshots", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            bank_gp: Number(fBank.value || 0),
+            equipped_gp: Number(fGear.value || 0),
+            inventory_gp: Number(fInv.value || 0),
+            ge_assets_gp: Number(fGe.value || 0),
+            cash_gp: fCash.value !== "" ? Number(fCash.value) : null,
+            notes: fNote.value,
+          }),
+        });
+        await loadPortfolio();
+      } catch (err) {
+        setError(err.message);
+      }
+    });
+    snapBox.append(snapForm);
+
+    const snapList = el("div", null, "pf-tx-list");
+    for (const s of [...(wealth.snapshots || [])].reverse().slice(0, 5)) {
+      const row = el("div", null, "pf-tx-row");
+      row.append(
+        el("span", `${gpCompact(s.total_wealth_gp)} (Cash: ${s.cash_gp !== null ? gpCompact(s.cash_gp) : "—"})`),
+        el("span", formatUtc(s.recorded_at))
+      );
+      const del = el("button", "×");
+      del.type = "button";
+      del.title = "Delete snapshot";
+      del.addEventListener("click", async () => {
+        await apiJson(`/portfolio/snapshots/${s.id}`, {method: "DELETE"});
+        await loadPortfolio();
+      });
+      row.append(del);
+      snapList.append(row);
+    }
+    snapBox.append(snapList);
+
+    // 2. Wealth Events & Milestones (merchants & Ironmen).
+    const evBox = el("div", null, "pf-form-card");
+    evBox.append(el("strong", "Wealth events & milestones"));
+    const evForm = document.createElement("form");
+    evForm.className = "pf-form-grid";
+    const evTitle = document.createElement("input");
+    evTitle.type = "text";
+    evTitle.placeholder = "e.g. Twisted bow drop or 1B bank";
+    evTitle.required = true;
+    const evType = document.createElement("select");
+    for (const [val, label] of [
+      ["rare_drop", "Rare drop"],
+      ["pvm", "PvM earnings"],
+      ["skilling", "Skilling"],
+      ["gear_acquisition", "Gear acquisition"],
+      ["gear_upgrade", "Gear upgrade"],
+      ["major_expense", "Major expense"],
+      ["bond", "Bond"],
+      ["loss", "Loss"],
+      ["milestone", "Milestone"],
+      ["other", "Other"],
+    ]) {
+      const opt = el("option", label);
+      opt.value = val;
+      evType.append(opt);
+    }
+    const evImpact = document.createElement("select");
+    for (const [val, label] of [
+      ["gain", "New wealth (+gain)"],
+      ["conversion", "Asset conversion (0 net)"],
+      ["loss", "Wealth loss (-loss)"],
+      ["neutral", "Milestone / neutral"],
+    ]) {
+      const opt = el("option", label);
+      opt.value = val;
+      evImpact.append(opt);
+    }
+    const evVal = document.createElement("input");
+    evVal.type = "number";
+    evVal.min = "0";
+    evVal.placeholder = "Est. value (GP, optional)";
+    const evSubmit = el("button", "Add event");
+    evSubmit.type = "submit";
+    evForm.append(evTitle, evType, evImpact, evVal, evSubmit);
+    evForm.addEventListener("submit", async ev => {
+      ev.preventDefault();
+      setError("");
+      try {
+        await apiJson("/portfolio/wealth-events", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            title: evTitle.value,
+            event_type: evType.value,
+            wealth_impact: evImpact.value,
+            value_gp: evVal.value !== "" ? Number(evVal.value) : null,
+          }),
+        });
+        await loadPortfolio();
+      } catch (err) {
+        setError(err.message);
+      }
+    });
+    evBox.append(evForm);
+
+    const evList = el("div", null, "pf-tx-list");
+    for (const we of (wealth.events || []).slice(0, 6)) {
+      const row = el("div", null, "pf-tx-row");
+      const left = el("span", `${we.title}${we.value_gp !== null ? ` · ${gpCompact(we.value_gp)}` : ""}`);
+      const badge = el("span", we.wealth_impact, `pf-badge-impact ${we.wealth_impact}`);
+      const del = el("button", "×");
+      del.type = "button";
+      del.title = "Delete wealth event";
+      del.addEventListener("click", async () => {
+        await apiJson(`/portfolio/wealth-events/${we.id}`, {method: "DELETE"});
+        await loadPortfolio();
+      });
+      row.append(left, badge, del);
+      evList.append(row);
+    }
+    evBox.append(evList);
+
+    split.append(snapBox, evBox);
+    body.append(split);
   }
 
   function renderFlipsSection(body) {
@@ -695,6 +1104,35 @@
     }
 
     const form = byId("pf-new-pos-form");
+    const updateBudgetWarning = () => {
+      const warn = byId("pf-budget-warn");
+      if (!warn || !state.data || !state.data.allocation || !state.data.allocation.configured) {
+        if (warn) warn.hidden = true;
+        return;
+      }
+      const unknown = Boolean(byId("pf-unknown-cost")?.checked);
+      const qty = Number(byId("pf-qty")?.value || 0);
+      const price = Number(byId("pf-price")?.value || 0);
+      if (unknown || qty <= 0 || price <= 0) {
+        warn.hidden = true;
+        return;
+      }
+      const cost = qty * price;
+      const cat = byId("pf-category")?.value || "investment";
+      const alloc = state.data.allocation;
+      const avail = cat === "flip" ? alloc.flip_available_gp : alloc.investment_available_gp;
+      if (avail !== null && avail !== undefined && cost > avail) {
+        warn.hidden = false;
+        warn.textContent = `Budget warning: this ${gpCompact(cost)} purchase exceeds available ${cat} budget (${gpCompact(avail)} remaining). You can still override and save.`;
+      } else {
+        warn.hidden = true;
+      }
+    };
+    for (const id of ["pf-qty", "pf-price", "pf-category", "pf-unknown-cost"]) {
+      const elNode = byId(id);
+      if (elNode) elNode.addEventListener("input", updateBudgetWarning);
+      if (elNode) elNode.addEventListener("change", updateBudgetWarning);
+    }
     if (form) {
       form.addEventListener("submit", async ev => {
         ev.preventDefault();

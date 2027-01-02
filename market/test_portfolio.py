@@ -224,6 +224,124 @@ class PortfolioStoreTest(unittest.TestCase):
             self.assertGreaterEqual(len(positions), 4)
             categories = {p["category"] for p in positions}
             self.assertEqual(categories, {"investment", "flip"})
+            self.assertGreaterEqual(len(portfolio_store.list_wealth_snapshots(db_path)), 4)
+            self.assertGreaterEqual(len(portfolio_store.list_wealth_events(db_path)), 3)
+            self.assertIsNotNone(portfolio_store.get_capital_allocation(db_path))
+
+    def test_wealth_snapshots_events_and_allocation_reconciliation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "portfolio.sqlite3"
+            # Snapshot 1: 400M total, 100M cash (reconciles allocation reference_cash_gp).
+            s1 = portfolio_store.create_wealth_snapshot(
+                db_path,
+                bank_gp=290_000_000,
+                equipped_gp=100_000_000,
+                inventory_gp=5_000_000,
+                ge_assets_gp=5_000_000,
+                cash_gp=100_000_000,
+                tracked_investments_gp=20_000_000,
+                tracked_flips_gp=5_000_000,
+                recorded_at=NOW - 10 * 86400,
+                now=NOW - 10 * 86400,
+            )
+            self.assertEqual(s1["total_wealth_gp"], 400_000_000)
+
+            # Cash cannot exceed total wealth.
+            with self.assertRaises(ValueError):
+                portfolio_store.create_wealth_snapshot(
+                    db_path,
+                    bank_gp=100,
+                    cash_gp=200,
+                    recorded_at=NOW,
+                    now=NOW,
+                )
+
+            # Set % allocation: 25% investments, 10% flips on 100M cash -> 25M / 10M.
+            alloc = portfolio_store.upsert_capital_allocation(
+                db_path,
+                now=NOW - 9 * 86400,
+                mode="pct",
+                reference_cash_gp=100_000_000,
+                cash_reconciled_at=NOW - 10 * 86400,
+                investment_pct=25.0,
+                flip_pct=10.0,
+            )
+            self.assertEqual(alloc["investment_budget_gp"], 25_000_000)
+            self.assertEqual(alloc["flip_budget_gp"], 10_000_000)
+            self.assertEqual(alloc["trading_budget_gp"], 35_000_000)
+
+            # Record a 30M investment buy after cash reconciliation -> estimated cash drops to 70M
+            # and investment budget shows over_budget = True.
+            pos = portfolio_store.create_position(
+                db_path,
+                item_id=4151,
+                category="investment",
+                quantity=20,
+                unit_price_gp=1_500_000,
+                occurred_at=NOW - 8 * 86400,
+                now=NOW - 8 * 86400,
+            )
+            replayed = [portfolio.replay_position(pos, pos["transactions"])]
+            computed = portfolio.compute_allocation(alloc, replayed)
+            self.assertEqual(computed["estimated_cash_gp"], 70_000_000)
+            self.assertTrue(computed["over_budget"]["investment"])
+
+            # New snapshot with 200M cash reconciles reference_cash_gp; rebalance updates budgets.
+            portfolio_store.create_wealth_snapshot(
+                db_path,
+                bank_gp=350_000_000,
+                equipped_gp=120_000_000,
+                cash_gp=200_000_000,
+                tracked_investments_gp=30_000_000,
+                tracked_flips_gp=0,
+                recorded_at=NOW - 3600,
+                now=NOW - 3600,
+            )
+            rebalanced = portfolio_store.rebalance_capital_allocation(db_path, now=NOW)
+            self.assertEqual(rebalanced["investment_budget_gp"], 50_000_000)
+            self.assertEqual(rebalanced["flip_budget_gp"], 20_000_000)
+
+            # Wealth summary computes non-double-counted breakdown & positive delta.
+            snaps = portfolio_store.list_wealth_snapshots(db_path)
+            ws = portfolio.summarize_wealth(snaps, replayed)
+            self.assertEqual(ws["deltas"]["all"]["delta_gp"], 70_000_000)
+            self.assertTrue(ws["breakdown"]["reconciled"])
+            other = next(s for s in ws["breakdown"]["segments"] if s["key"] == "other")
+            self.assertEqual(other["gp"], 120_000_000)
+
+            # Wealth event creation & deletion.
+            ev = portfolio_store.create_wealth_event(
+                db_path,
+                title="Twisted bow drop",
+                event_type="rare_drop",
+                occurred_at=NOW - 500,
+                now=NOW,
+                value_gp=1_500_000_000,
+                wealth_impact="gain",
+            )
+            self.assertEqual(len(portfolio_store.list_wealth_events(db_path)), 1)
+            self.assertTrue(portfolio_store.delete_wealth_event(db_path, ev["id"]))
+
+    def test_wealth_breakdown_flags_overlap_without_negative_other(self):
+        snaps = [
+            {
+                "id": 1,
+                "bank_gp": 100,
+                "equipped_gp": 80,
+                "inventory_gp": 0,
+                "ge_assets_gp": 0,
+                "total_wealth_gp": 180,
+                "cash_gp": 90,
+                "tracked_investments_gp": 50,
+                "tracked_flips_gp": 0,
+                "recorded_at": NOW,
+            }
+        ]
+        ws = portfolio.summarize_wealth(snaps, [])
+        self.assertFalse(ws["breakdown"]["reconciled"])
+        self.assertTrue(ws["breakdown"]["overlap_warning"])
+        other = next(s for s in ws["breakdown"]["segments"] if s["key"] == "other")
+        self.assertIsNone(other["gp"])
 
 
 if __name__ == "__main__":
