@@ -178,6 +178,59 @@ body.popout-mode #popout-btn{display:none!important}
 body.popout-mode .workspace{grid-template-columns:1fr;margin-top:0}
 body.popout-mode aside#detail{max-width:780px;width:100%;margin:0 auto;border-left:1px solid var(--border);border-right:1px solid var(--border)}
 
+/* Top-level product switcher & Portfolio dashboard */
+.product-nav{display:flex;gap:4px;margin-left:10px}
+.product-nav button{background:none;border:1px solid transparent;color:var(--muted);padding:5px 11px;font-size:12.5px;font-weight:700;letter-spacing:.02em;border-radius:6px}
+.product-nav button[aria-selected=true]{background:rgba(212,168,83,.15);border-color:rgba(212,168,83,.45);color:var(--gold)}
+body.popout-mode .product-nav,
+body.popout-mode #portfolio-view{display:none!important}
+body.portfolio-mode .subnav,
+body.portfolio-mode .banners,
+body.portfolio-mode .workspace,
+body.portfolio-mode .search-wrap{display:none!important}
+#portfolio-view{max-width:1280px;width:100%;margin:0 auto;padding:16px 18px 28px;display:flex;flex-direction:column;gap:14px}
+.pf-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 14px}
+.pf-toolbar-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pf-error{color:var(--red);font-size:12.5px;margin:0}
+.pf-section{background:var(--panel);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.pf-section-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;background:rgba(255,255,255,.02);border-bottom:1px solid var(--border)}
+.pf-section.collapsed .pf-section-head{border-bottom:none}
+.pf-section.collapsed .pf-section-body{display:none}
+.pf-section-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--gold)}
+.pf-section-controls{display:flex;align-items:center;gap:4px}
+.pf-section-controls button{padding:3px 7px;font-size:11.5px}
+.pf-section-body{padding:12px 14px;display:flex;flex-direction:column;gap:12px}
+.pf-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.pf-kpi{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:9px 11px}
+.pf-kpi small{display:block;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px}
+.pf-kpi strong{font-family:var(--mono);font-size:15px;font-weight:700}
+.pf-kpi .sub{display:block;font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-top:2px}
+.pf-subbar{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.pf-tags{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.pf-tag{display:inline-flex;align-items:center;gap:3px;font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(212,168,83,.14);color:var(--gold);border:1px solid rgba(212,168,83,.3);white-space:nowrap}
+.pf-tag.more{background:rgba(255,255,255,.06);color:var(--muted);border-color:var(--border)}
+.pf-table-wrap{overflow-x:auto}
+.pf-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.pf-table th,.pf-table td{padding:7px 8px;border-bottom:1px solid #252927;text-align:left;white-space:nowrap}
+.pf-table th{color:var(--muted);font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.03em}
+.pf-table td.num,.pf-table th.num{text-align:right;font-family:var(--mono)}
+.pf-table tbody tr{cursor:pointer}
+.pf-table tbody tr:hover{background:rgba(212,168,83,.06)}
+.pf-table tbody tr.selected{background:rgba(212,168,83,.12)}
+.pf-form-card{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.pf-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+.pf-form-grid label{display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--muted)}
+.pf-form-grid input,.pf-form-grid select,.pf-form-grid textarea{background:var(--panel);padding:6px 8px;font-size:12.5px;color:var(--text)}
+.pf-detail{background:var(--bg);border:1px solid rgba(212,168,83,.35);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:12px}
+.pf-detail-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.pf-detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.pf-tx-list{display:flex;flex-direction:column;gap:5px}
+.pf-tx-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 9px;background:var(--panel);border:1px solid var(--border);border-radius:6px;font-size:12px;font-family:var(--mono)}
+.pf-empty{color:var(--muted);font-size:12.5px;margin:4px 0}
+.pf-placeholder{color:var(--muted);font-size:12.5px;padding:6px 0}
+.pos{color:var(--green)}
+.neg{color:var(--red)}
+
 /* Responsive: beside RuneLite & mobile */
 @media(max-width:980px){
   .workspace{grid-template-columns:1fr}
@@ -193,6 +246,10 @@ body.popout-mode aside#detail{max-width:780px;width:100%;margin:0 auto;border-le
 
 <header class="topbar">
   <div class="brand">◈ OSRS Market</div>
+  <nav class="product-nav" role="tablist" aria-label="Suite products">
+    <button id="nav-market" type="button" role="tab" aria-selected="true">Market</button>
+    <button id="nav-portfolio" type="button" role="tab" aria-selected="false">Portfolio</button>
+  </nav>
   <div class="search-wrap">
     <input id="search" type="search" placeholder="Search by name or item ID…" aria-label="Search by name or item ID">
   </div>
@@ -377,6 +434,68 @@ body.popout-mode aside#detail{max-width:780px;width:100%;margin:0 auto;border-le
       </div>
     </aside>
   </section>
+
+  <section id="portfolio-view" hidden aria-label="Portfolio dashboard">
+    <div class="pf-toolbar">
+      <div class="pf-toolbar-group">
+        <strong>Portfolio</strong>
+        <div class="seg" role="group" aria-label="Valuation mode">
+          <button id="pf-val-instant" type="button" aria-pressed="true">Instant (Low)</button>
+          <button id="pf-val-patient" type="button" aria-pressed="false">Patient (High)</button>
+        </div>
+        <button id="pf-toggle-tags" type="button" class="chip" aria-pressed="true">Show tags</button>
+      </div>
+      <div class="pf-toolbar-group">
+        <button id="pf-new-pos-btn" type="button">+ New position</button>
+        <button id="pf-refresh-btn" type="button">Refresh</button>
+      </div>
+    </div>
+
+    <p id="pf-error" class="pf-error" role="alert" hidden></p>
+
+    <div id="pf-new-pos-card" class="pf-form-card" hidden>
+      <div class="pf-subbar">
+        <strong>Open new position</strong>
+        <button id="pf-new-pos-cancel" type="button">Close</button>
+      </div>
+      <form id="pf-new-pos-form">
+        <div class="pf-form-grid">
+          <label for="pf-item-input">Item (name or ID)
+            <input id="pf-item-input" list="pf-item-options" placeholder="e.g. Abyssal whip or 4151" required>
+            <datalist id="pf-item-options"></datalist>
+          </label>
+          <label for="pf-category">Category
+            <select id="pf-category">
+              <option value="investment">Investment</option>
+              <option value="flip">Flip</option>
+            </select>
+          </label>
+          <label for="pf-qty">Quantity
+            <input id="pf-qty" type="number" min="1" step="1" placeholder="e.g. 10" required>
+          </label>
+          <label for="pf-price">Unit price (GP)
+            <input id="pf-price" type="number" min="0" step="1" placeholder="e.g. 1450000">
+          </label>
+          <label for="pf-target">Target sell (GP, optional)
+            <input id="pf-target" type="number" min="1" step="1" placeholder="Optional">
+          </label>
+          <label for="pf-tags-input">Tags (comma-separated)
+            <input id="pf-tags-input" type="text" placeholder="Long-term, Seasonal">
+          </label>
+        </div>
+        <div class="pf-subbar" style="margin-top:8px">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+            <input id="pf-unknown-cost" type="checkbox"> Unknown acquisition cost (previously owned)
+          </label>
+          <input id="pf-notes-input" type="text" placeholder="Thesis or trade notes (optional)" style="flex:1;min-width:180px;background:var(--panel);padding:6px 8px;font-size:12.5px">
+          <button type="submit">Save position</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="pf-detail-host" hidden></div>
+    <div id="pf-sections"></div>
+  </section>
 </main>
 
 <footer>
@@ -385,4 +504,5 @@ body.popout-mode aside#detail{max-width:780px;width:100%;margin:0 auto;border-le
 </footer>
 
 <script src="/market.js"></script>
+<script src="/portfolio.js"></script>
 </html>

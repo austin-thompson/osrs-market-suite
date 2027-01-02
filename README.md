@@ -53,10 +53,11 @@ Run the same checks as CI (`lint-type-test` and `market`) from `market/` (Node.j
 .venv\Scripts\python -m pip check
 .venv\Scripts\python -m ruff format --check .
 .venv\Scripts\python -m ruff check .
-.venv\Scripts\python -m mypy wiki.py app.py catalogue.py store.py
+.venv\Scripts\python -m mypy wiki.py app.py catalogue.py store.py portfolio.py portfolio_store.py
 .venv\Scripts\python -m unittest -v
 node --check market.js
-node --test test_market_js.mjs
+node --check portfolio.js
+node --test test_market_js.mjs test_portfolio_js.mjs
 ```
 
 Optional repository-local pre-commit guardrails (delegates to `ws guard --staged` when `ws` is on `PATH`, or runs standalone branch and whitespace checks):

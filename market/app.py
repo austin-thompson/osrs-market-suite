@@ -1,6 +1,7 @@
 import argparse
 import logging
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import AsyncIterator, Collection, Iterator
@@ -11,13 +12,16 @@ from typing import Any, Literal
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+import portfolio
+import portfolio_store
 import store
 import wiki
 from catalogue import (
     ITEMS,
+    NOW,
     OFFLINE_GAME_UPDATES,
     catalogue,
     evaluate_alert,
@@ -25,6 +29,10 @@ from catalogue import (
 )
 
 DATABASE = Path.home() / ".osrs-market" / "market.sqlite3"
+DEFAULT_PORTFOLIO_DATABASE = Path.home() / ".osrs-market" / "portfolio.sqlite3"
+PORTFOLIO_DATABASE = DEFAULT_PORTFOLIO_DATABASE
+_OFFLINE_PORTFOLIO_DIR: tempfile.TemporaryDirectory[str] | None = None
+_OFFLINE_PORTFOLIO_PATH: Path | None = None
 OFFLINE = False
 WIKI_BASE_URL = wiki.BASE_URL
 MEDIAWIKI_API_URL = wiki.MEDIAWIKI_API_URL
@@ -82,6 +90,11 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 @app.get("/market.js")
 def script() -> FileResponse:
     return FileResponse(Path(__file__).with_name("market.js"), media_type="text/javascript")
+
+
+@app.get("/portfolio.js")
+def portfolio_script() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("portfolio.js"), media_type="text/javascript")
 
 
 @app.get("/catalogue")
@@ -307,6 +320,241 @@ def unlink_event(event_id: int, item_id: int) -> dict[str, int]:
     if not removed:
         raise HTTPException(404, "Event link not found")
     return {"unlinked": item_id, "event_id": event_id}
+
+
+def _portfolio_db() -> Path:
+    global _OFFLINE_PORTFOLIO_DIR, _OFFLINE_PORTFOLIO_PATH
+    if OFFLINE and PORTFOLIO_DATABASE == DEFAULT_PORTFOLIO_DATABASE:
+        if _OFFLINE_PORTFOLIO_PATH is None or not _OFFLINE_PORTFOLIO_PATH.exists():
+            _OFFLINE_PORTFOLIO_DIR = tempfile.TemporaryDirectory(prefix="osrs-portfolio-offline-")
+            _OFFLINE_PORTFOLIO_PATH = (
+                Path(_OFFLINE_PORTFOLIO_DIR.name) / "portfolio-offline.sqlite3"
+            )
+            portfolio_store.seed_offline_portfolio(_OFFLINE_PORTFOLIO_PATH)
+        return _OFFLINE_PORTFOLIO_PATH
+    return PORTFOLIO_DATABASE
+
+
+def _now_ts() -> int:
+    return NOW if OFFLINE else int(time.time())
+
+
+def _evaluate_positions(raw_positions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not raw_positions:
+        return []
+    items_by_id = _current_items_by_id({int(p["item_id"]) for p in raw_positions})
+    now_ts = _now_ts()
+    return [
+        portfolio.replay_position(
+            pos, pos["transactions"], items_by_id.get(pos["item_id"]), now=now_ts
+        )
+        for pos in raw_positions
+    ]
+
+
+class PositionCreate(BaseModel):
+    item_id: int
+    category: Literal["investment", "flip"]
+    quantity: int
+    unit_price_gp: int | None = None
+    occurred_at: int | None = None
+    target_sell_gp: int | None = None
+    notes: str = ""
+    tx_notes: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class PositionUpdate(BaseModel):
+    category: Literal["investment", "flip"] | None = None
+    target_sell_gp: int | None = None
+    notes: str | None = None
+    tags: list[str] | None = None
+
+
+class TransactionCreate(BaseModel):
+    side: Literal["buy", "sell"]
+    quantity: int
+    unit_price_gp: int
+    ge_tax_gp: int | None = None
+    occurred_at: int | None = None
+    notes: str = ""
+
+
+class TagCreate(BaseModel):
+    name: str
+
+
+@app.get("/portfolio")
+def get_portfolio() -> dict[str, Any]:
+    with _storage("Portfolio"):
+        db_path = _portfolio_db()
+        profile = portfolio_store.get_profile(db_path)
+        raw_positions = portfolio_store.list_positions(db_path)
+        tags = portfolio_store.list_tags(db_path)
+        evaluated = _evaluate_positions(raw_positions)
+    investments = [p for p in evaluated if p["category"] == "investment"]
+    flips = [p for p in evaluated if p["category"] == "flip"]
+    return {
+        "mode": "offline" if OFFLINE else "live",
+        "profile": profile,
+        "investments": {
+            "summary": portfolio.summarize_positions(investments, category="investment"),
+            "positions": investments,
+        },
+        "flips": {
+            "summary": portfolio.summarize_positions(flips, category="flip"),
+            "positions": flips,
+        },
+        "tags": tags,
+    }
+
+
+@app.get("/portfolio/positions")
+def list_portfolio_positions(
+    category: str | None = None,
+    status: str | None = None,
+    tag: str | None = None,
+) -> dict[str, Any]:
+    if category is not None and category not in portfolio.VALID_CATEGORIES:
+        raise HTTPException(400, "Invalid category; choose investment or flip")
+    if status is not None and status not in ("open", "closed"):
+        raise HTTPException(400, "Invalid status; choose open or closed")
+    with _storage("Portfolio"):
+        raw = portfolio_store.list_positions(_portfolio_db())
+        evaluated = _evaluate_positions(raw)
+    if category is not None:
+        evaluated = [p for p in evaluated if p["category"] == category]
+    if status is not None:
+        evaluated = [p for p in evaluated if p["status"] == status]
+    if tag is not None:
+        tag_key = tag.strip().casefold()
+        evaluated = [
+            p for p in evaluated if any(t["name"].casefold() == tag_key for t in p["tags"])
+        ]
+    return {"positions": evaluated}
+
+
+@app.post("/portfolio/positions", status_code=201)
+def create_portfolio_position(body: PositionCreate) -> dict[str, Any]:
+    if body.item_id not in _known_item_ids("Portfolio"):
+        raise HTTPException(404, "Unknown item")
+    now_ts = _now_ts()
+    occurred = now_ts if body.occurred_at is None else body.occurred_at
+    with _storage("Portfolio"):
+        try:
+            created = portfolio_store.create_position(
+                _portfolio_db(),
+                item_id=body.item_id,
+                category=body.category,
+                quantity=body.quantity,
+                unit_price_gp=body.unit_price_gp,
+                occurred_at=occurred,
+                now=now_ts,
+                target_sell_gp=body.target_sell_gp,
+                notes=body.notes,
+                tx_notes=body.tx_notes,
+                tag_names=body.tags,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        item = _current_item(body.item_id)
+    return portfolio.replay_position(created, created["transactions"], item, now=now_ts)
+
+
+@app.get("/portfolio/positions/{position_id}")
+def get_portfolio_position(position_id: int) -> dict[str, Any]:
+    with _storage("Portfolio"):
+        raw = portfolio_store.get_position(_portfolio_db(), position_id)
+        if raw is None:
+            raise HTTPException(404, "Position not found")
+        item = _current_item(int(raw["item_id"]))
+    return portfolio.replay_position(raw, raw["transactions"], item, now=_now_ts())
+
+
+@app.patch("/portfolio/positions/{position_id}")
+def patch_portfolio_position(position_id: int, body: PositionUpdate) -> dict[str, Any]:
+    fields = body.model_fields_set
+    kwargs: dict[str, Any] = {}
+    if "category" in fields:
+        if body.category is None:
+            raise HTTPException(400, "category cannot be null")
+        kwargs["category"] = body.category
+    if "target_sell_gp" in fields:
+        kwargs["target_sell_gp"] = body.target_sell_gp
+    if "notes" in fields:
+        kwargs["notes"] = body.notes or ""
+    if "tags" in fields:
+        kwargs["tag_names"] = body.tags or []
+    now_ts = _now_ts()
+    with _storage("Portfolio"):
+        try:
+            updated = portfolio_store.update_position(
+                _portfolio_db(), position_id, now=now_ts, **kwargs
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if updated is None:
+            raise HTTPException(404, "Position not found")
+        item = _current_item(int(updated["item_id"]))
+    return portfolio.replay_position(updated, updated["transactions"], item, now=now_ts)
+
+
+@app.delete("/portfolio/positions/{position_id}")
+def delete_portfolio_position(position_id: int) -> dict[str, int]:
+    with _storage("Portfolio"):
+        deleted = portfolio_store.delete_position(_portfolio_db(), position_id)
+    if not deleted:
+        raise HTTPException(404, "Position not found")
+    return {"deleted": position_id}
+
+
+@app.post("/portfolio/positions/{position_id}/transactions", status_code=201)
+def add_portfolio_transaction(position_id: int, body: TransactionCreate) -> dict[str, Any]:
+    now_ts = _now_ts()
+    occurred = now_ts if body.occurred_at is None else body.occurred_at
+    with _storage("Portfolio"):
+        try:
+            updated = portfolio_store.add_transaction(
+                _portfolio_db(),
+                position_id,
+                side=body.side,
+                quantity=body.quantity,
+                unit_price_gp=body.unit_price_gp,
+                ge_tax_gp=body.ge_tax_gp,
+                occurred_at=occurred,
+                now=now_ts,
+                notes=body.notes,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if updated is None:
+            raise HTTPException(404, "Position not found")
+        item = _current_item(int(updated["item_id"]))
+    return portfolio.replay_position(updated, updated["transactions"], item, now=now_ts)
+
+
+@app.get("/portfolio/tags")
+def get_portfolio_tags() -> dict[str, Any]:
+    with _storage("Portfolio"):
+        return {"tags": portfolio_store.list_tags(_portfolio_db())}
+
+
+@app.post("/portfolio/tags", status_code=201)
+def create_portfolio_tag(body: TagCreate) -> dict[str, Any]:
+    with _storage("Portfolio"):
+        try:
+            return portfolio_store.create_tag(_portfolio_db(), body.name, now=_now_ts())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/portfolio/tags/{tag_id}")
+def delete_portfolio_tag(tag_id: int) -> dict[str, int]:
+    with _storage("Portfolio"):
+        deleted = portfolio_store.delete_tag(_portfolio_db(), tag_id)
+    if not deleted:
+        raise HTTPException(404, "Tag not found")
+    return {"deleted": tag_id}
 
 
 @app.get("/")
