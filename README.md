@@ -1,6 +1,6 @@
 # OSRS Market Suite
 
-Local tools for the Old School RuneScape economy. Market is the first product. Intelligence, Portfolio and Research are future candidates.
+Local tools for the Old School RuneScape economy. **Market** and **Portfolio** run together in one local browser application; Intelligence and Research remain future candidates.
 
 ## Getting started
 
@@ -41,7 +41,15 @@ Price data in live mode is provided by the [OSRS Wiki Real-time Prices API](http
 Market follows [ADR 0006](docs/adr-0006-responsible-api-usage.md) for responsible API usage: persistent local caching, bulk endpoints, single-flight history requests, `Retry-After` enforcement and capped exponential backoff.
 This is a fan-made tool and is not affiliated with Jagex Ltd.
 
-For runtime only use `requirements.txt`. See [design and storage](docs/market.md), [suite boundaries](docs/adr-0001-suite-boundaries.md), [ADR 0005](docs/adr-0005-local-market.md) and [ADR 0006](docs/adr-0006-responsible-api-usage.md).
+## Portfolio
+
+Switch to the **Portfolio** tab to track private **Investments**, **Bank & Wealth** and **Flips** in one rearrangeable, collapsible dashboard:
+
+- **Investments & Flips:** Separate positions per trading style with weighted average cost, partial/full sales, unknown-cost opening positions, exact post-tax break-even prices, dual **Instant (Low)** and **Patient (High)** valuations, optional strategy tags, targets and notes.
+- **Bank & Wealth:** Hybrid wealth snapshots (bank, equipped gear, inventory, GE assets, cash stack included in total), SVG wealth history chart, **Wealth Events & milestones** (supporting both merchants and Ironman progression), growth attribution and GP / `%` **Capital Allocation** with estimated cash reconciliation and explicit rebalance.
+- **Market integration & safety:** Buy/sell trade markers appear on Market item charts, the Market inspector shows your open position and a **+ Trade** prefill button, and all private records live strictly in `~/.osrs-market/portfolio.sqlite3` (never sent to external APIs, isolated in `--offline` mode, with versioned JSON export/restore). See [Portfolio specification](docs/portfolio.md) and [ADR 0007](docs/adr-0007-portfolio-architecture.md).
+
+For runtime only use `requirements.txt`. See [design and storage](docs/market.md), [Portfolio design](docs/portfolio.md), [suite boundaries](docs/adr-0001-suite-boundaries.md), [ADR 0005](docs/adr-0005-local-market.md), [ADR 0006](docs/adr-0006-responsible-api-usage.md) and [ADR 0007](docs/adr-0007-portfolio-architecture.md).
 
 See the [roadmap](ROADMAP.md) for active scope.
 

@@ -182,6 +182,39 @@ class PortfolioApiTest(unittest.TestCase):
         )
         self.assertEqual(reopened["open_qty"], 5)
 
+    def test_offline_mode_isolates_from_default_db_and_preserves_quote_honesty(self):
+        # Simulate default --offline launch without explicit PORTFOLIO_DATABASE override.
+        with (
+            mock.patch.object(
+                market_app, "PORTFOLIO_DATABASE", market_app.DEFAULT_PORTFOLIO_DATABASE
+            ),
+            mock.patch.object(market_app, "_OFFLINE_PORTFOLIO_PATH", None),
+            mock.patch.object(market_app, "_OFFLINE_PORTFOLIO_DIR", None),
+        ):
+            pf = market_app.get_portfolio()
+            self.assertEqual(pf["mode"], "offline")
+            self.assertGreaterEqual(len(pf["investments"]["positions"]), 2)
+            self.assertGreaterEqual(len(pf["flips"]["positions"]), 2)
+            self.assertGreaterEqual(len(pf["wealth"]["snapshots"]), 4)
+            self.assertGreaterEqual(len(pf["wealth"]["events"]), 3)
+            self.assertTrue(pf["allocation"]["configured"])
+            self.assertIsNotNone(pf["analytics"]["attribution"])
+            # Confirm offline DB is in a temp dir, never DEFAULT_PORTFOLIO_DATABASE.
+            self.assertNotEqual(market_app._portfolio_db(), market_app.DEFAULT_PORTFOLIO_DATABASE)
+            # Clean up temp dir created during test.
+            if market_app._OFFLINE_PORTFOLIO_DIR is not None:
+                market_app._OFFLINE_PORTFOLIO_DIR.cleanup()
+
+        # Verify missing-side quote (Toxic blowpipe 12926 has no low quote) stays None.
+        bp = market_app.create_portfolio_position(
+            market_app.PositionCreate(
+                item_id=12926, category="investment", quantity=2, unit_price_gp=3_000_000
+            )
+        )
+        self.assertEqual(bp["valuation"]["instant"]["quote_status"], "Unavailable")
+        self.assertIsNone(bp["valuation"]["instant"]["unrealized_pnl_gp"])
+        self.assertIsNotNone(bp["valuation"]["patient"]["unrealized_pnl_gp"])
+
 
 if __name__ == "__main__":
     unittest.main()
