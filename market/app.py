@@ -384,6 +384,48 @@ class TagCreate(BaseModel):
     name: str
 
 
+class SnapshotCreate(BaseModel):
+    bank_gp: int
+    equipped_gp: int = 0
+    inventory_gp: int = 0
+    ge_assets_gp: int = 0
+    cash_gp: int | None = None
+    recorded_at: int | None = None
+    notes: str = ""
+
+
+class WealthEventCreate(BaseModel):
+    title: str
+    event_type: Literal[
+        "rare_drop",
+        "pvm",
+        "skilling",
+        "gear_acquisition",
+        "gear_upgrade",
+        "major_expense",
+        "bond",
+        "loss",
+        "milestone",
+        "other",
+    ]
+    occurred_at: int | None = None
+    item_id: int | None = None
+    quantity: int | None = None
+    value_gp: int | None = None
+    wealth_impact: Literal["gain", "loss", "conversion", "neutral"] = "neutral"
+    notes: str = ""
+
+
+class AllocationUpsert(BaseModel):
+    mode: Literal["gp", "pct"] = "gp"
+    reference_cash_gp: int | None = None
+    trading_budget_gp: int | None = None
+    investment_budget_gp: int | None = None
+    flip_budget_gp: int | None = None
+    investment_pct: float | None = None
+    flip_pct: float | None = None
+
+
 @app.get("/portfolio")
 def get_portfolio() -> dict[str, Any]:
     with _storage("Portfolio"):
@@ -391,6 +433,9 @@ def get_portfolio() -> dict[str, Any]:
         profile = portfolio_store.get_profile(db_path)
         raw_positions = portfolio_store.list_positions(db_path)
         tags = portfolio_store.list_tags(db_path)
+        snapshots = portfolio_store.list_wealth_snapshots(db_path)
+        wealth_events = portfolio_store.list_wealth_events(db_path)
+        raw_alloc = portfolio_store.get_capital_allocation(db_path)
         evaluated = _evaluate_positions(raw_positions)
     investments = [p for p in evaluated if p["category"] == "investment"]
     flips = [p for p in evaluated if p["category"] == "flip"]
@@ -405,6 +450,12 @@ def get_portfolio() -> dict[str, Any]:
             "summary": portfolio.summarize_positions(flips, category="flip"),
             "positions": flips,
         },
+        "wealth": {
+            "summary": portfolio.summarize_wealth(snapshots, evaluated),
+            "snapshots": snapshots,
+            "events": wealth_events,
+        },
+        "allocation": portfolio.compute_allocation(raw_alloc, evaluated),
         "tags": tags,
     }
 
@@ -555,6 +606,142 @@ def delete_portfolio_tag(tag_id: int) -> dict[str, int]:
     if not deleted:
         raise HTTPException(404, "Tag not found")
     return {"deleted": tag_id}
+
+
+@app.get("/portfolio/snapshots")
+def get_portfolio_snapshots() -> dict[str, Any]:
+    with _storage("Portfolio"):
+        db_path = _portfolio_db()
+        snapshots = portfolio_store.list_wealth_snapshots(db_path)
+        evaluated = _evaluate_positions(portfolio_store.list_positions(db_path))
+    return {
+        "summary": portfolio.summarize_wealth(snapshots, evaluated),
+        "snapshots": snapshots,
+    }
+
+
+@app.post("/portfolio/snapshots", status_code=201)
+def create_portfolio_snapshot(body: SnapshotCreate) -> dict[str, Any]:
+    now_ts = _now_ts()
+    recorded = now_ts if body.recorded_at is None else body.recorded_at
+    with _storage("Portfolio"):
+        db_path = _portfolio_db()
+        evaluated = _evaluate_positions(portfolio_store.list_positions(db_path))
+        inv_val = portfolio.summarize_positions(evaluated, category="investment")["instant"][
+            "market_value_gp"
+        ]
+        flip_val = portfolio.summarize_positions(evaluated, category="flip")["instant"][
+            "market_value_gp"
+        ]
+        try:
+            return portfolio_store.create_wealth_snapshot(
+                db_path,
+                bank_gp=body.bank_gp,
+                equipped_gp=body.equipped_gp,
+                inventory_gp=body.inventory_gp,
+                ge_assets_gp=body.ge_assets_gp,
+                cash_gp=body.cash_gp,
+                tracked_investments_gp=inv_val if inv_val is not None else 0,
+                tracked_flips_gp=flip_val if flip_val is not None else 0,
+                recorded_at=recorded,
+                now=now_ts,
+                notes=body.notes,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/portfolio/snapshots/{snapshot_id}")
+def delete_portfolio_snapshot(snapshot_id: int) -> dict[str, int]:
+    with _storage("Portfolio"):
+        deleted = portfolio_store.delete_wealth_snapshot(_portfolio_db(), snapshot_id)
+    if not deleted:
+        raise HTTPException(404, "Snapshot not found")
+    return {"deleted": snapshot_id}
+
+
+@app.get("/portfolio/wealth-events")
+def get_portfolio_wealth_events() -> dict[str, Any]:
+    with _storage("Portfolio"):
+        return {"events": portfolio_store.list_wealth_events(_portfolio_db())}
+
+
+@app.post("/portfolio/wealth-events", status_code=201)
+def create_portfolio_wealth_event(body: WealthEventCreate) -> dict[str, Any]:
+    if body.item_id is not None and body.item_id not in _known_item_ids("Portfolio"):
+        raise HTTPException(404, "Unknown item")
+    now_ts = _now_ts()
+    occurred = now_ts if body.occurred_at is None else body.occurred_at
+    with _storage("Portfolio"):
+        try:
+            return portfolio_store.create_wealth_event(
+                _portfolio_db(),
+                title=body.title,
+                event_type=body.event_type,
+                occurred_at=occurred,
+                now=now_ts,
+                item_id=body.item_id,
+                quantity=body.quantity,
+                value_gp=body.value_gp,
+                wealth_impact=body.wealth_impact,
+                notes=body.notes,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/portfolio/wealth-events/{event_id}")
+def delete_portfolio_wealth_event(event_id: int) -> dict[str, int]:
+    with _storage("Portfolio"):
+        deleted = portfolio_store.delete_wealth_event(_portfolio_db(), event_id)
+    if not deleted:
+        raise HTTPException(404, "Wealth event not found")
+    return {"deleted": event_id}
+
+
+@app.get("/portfolio/allocation")
+def get_portfolio_allocation() -> dict[str, Any]:
+    with _storage("Portfolio"):
+        db_path = _portfolio_db()
+        raw_alloc = portfolio_store.get_capital_allocation(db_path)
+        evaluated = _evaluate_positions(portfolio_store.list_positions(db_path))
+    return portfolio.compute_allocation(raw_alloc, evaluated)
+
+
+@app.put("/portfolio/allocation")
+def put_portfolio_allocation(body: AllocationUpsert) -> dict[str, Any]:
+    now_ts = _now_ts()
+    with _storage("Portfolio"):
+        db_path = _portfolio_db()
+        try:
+            saved = portfolio_store.upsert_capital_allocation(
+                db_path,
+                now=now_ts,
+                mode=body.mode,
+                reference_cash_gp=body.reference_cash_gp,
+                trading_budget_gp=body.trading_budget_gp,
+                investment_budget_gp=body.investment_budget_gp,
+                flip_budget_gp=body.flip_budget_gp,
+                investment_pct=body.investment_pct,
+                flip_pct=body.flip_pct,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        evaluated = _evaluate_positions(portfolio_store.list_positions(db_path))
+    return portfolio.compute_allocation(saved, evaluated)
+
+
+@app.post("/portfolio/allocation/rebalance")
+def post_portfolio_rebalance() -> dict[str, Any]:
+    now_ts = _now_ts()
+    with _storage("Portfolio"):
+        db_path = _portfolio_db()
+        try:
+            saved = portfolio_store.rebalance_capital_allocation(db_path, now=now_ts)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        evaluated = _evaluate_positions(portfolio_store.list_positions(db_path))
+    return portfolio.compute_allocation(saved, evaluated)
 
 
 @app.get("/")

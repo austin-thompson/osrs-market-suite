@@ -12,9 +12,13 @@ from typing import Any
 from catalogue import NOW, ge_tax
 from portfolio import (
     DEFAULT_PROFILE_NAME,
+    VALID_ALLOCATION_MODES,
     VALID_CATEGORIES,
     VALID_SOURCES,
     VALID_TX_SIDES,
+    VALID_WEALTH_EVENT_TYPES,
+    VALID_WEALTH_IMPACTS,
+    rebalance_allocation_values,
     replay_position,
     validate_tag_name,
 )
@@ -107,6 +111,71 @@ def ensure_schema(db: sqlite3.Connection, *, now: int = 0) -> None:
         "position_id INTEGER NOT NULL REFERENCES positions(id) ON DELETE CASCADE, "
         "tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, "
         "PRIMARY KEY (position_id, tag_id))"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS wealth_snapshots ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "profile_id INTEGER NOT NULL DEFAULT 1 REFERENCES profiles(id), "
+        "bank_gp INTEGER NOT NULL CHECK(bank_gp >= 0), "
+        "equipped_gp INTEGER NOT NULL DEFAULT 0 CHECK(equipped_gp >= 0), "
+        "inventory_gp INTEGER NOT NULL DEFAULT 0 CHECK(inventory_gp >= 0), "
+        "ge_assets_gp INTEGER NOT NULL DEFAULT 0 CHECK(ge_assets_gp >= 0), "
+        "total_wealth_gp INTEGER NOT NULL CHECK(total_wealth_gp >= 0), "
+        "cash_gp INTEGER CHECK(cash_gp IS NULL OR cash_gp >= 0), "
+        "tracked_investments_gp INTEGER "
+        "CHECK(tracked_investments_gp IS NULL OR tracked_investments_gp >= 0), "
+        "tracked_flips_gp INTEGER CHECK(tracked_flips_gp IS NULL OR tracked_flips_gp >= 0), "
+        "recorded_at INTEGER NOT NULL, "
+        "notes TEXT NOT NULL DEFAULT '', "
+        "source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual', 'import', 'runelite')), "
+        "external_id TEXT)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wealth_snapshots_profile_time "
+        "ON wealth_snapshots(profile_id, recorded_at, id)"
+    )
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_wealth_snapshots_external_id "
+        "ON wealth_snapshots(profile_id, source, external_id) WHERE external_id IS NOT NULL"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS wealth_events ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "profile_id INTEGER NOT NULL DEFAULT 1 REFERENCES profiles(id), "
+        "title TEXT NOT NULL, "
+        "event_type TEXT NOT NULL, "
+        "occurred_at INTEGER NOT NULL, "
+        "item_id INTEGER, "
+        "quantity INTEGER CHECK(quantity IS NULL OR quantity > 0), "
+        "value_gp INTEGER CHECK(value_gp IS NULL OR value_gp >= 0), "
+        "wealth_impact TEXT NOT NULL DEFAULT 'neutral' "
+        "CHECK(wealth_impact IN ('gain', 'loss', 'conversion', 'neutral')), "
+        "notes TEXT NOT NULL DEFAULT '', "
+        "source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual', 'import', 'runelite')), "
+        "external_id TEXT)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wealth_events_profile_time "
+        "ON wealth_events(profile_id, occurred_at, id)"
+    )
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_wealth_events_external_id "
+        "ON wealth_events(profile_id, source, external_id) WHERE external_id IS NOT NULL"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS capital_allocations ("
+        "profile_id INTEGER PRIMARY KEY REFERENCES profiles(id), "
+        "mode TEXT NOT NULL DEFAULT 'gp' CHECK(mode IN ('gp', 'pct')), "
+        "reference_cash_gp INTEGER CHECK(reference_cash_gp IS NULL OR reference_cash_gp >= 0), "
+        "cash_reconciled_at INTEGER, "
+        "trading_budget_gp INTEGER CHECK(trading_budget_gp IS NULL OR trading_budget_gp >= 0), "
+        "investment_budget_gp INTEGER "
+        "CHECK(investment_budget_gp IS NULL OR investment_budget_gp >= 0), "
+        "flip_budget_gp INTEGER CHECK(flip_budget_gp IS NULL OR flip_budget_gp >= 0), "
+        "investment_pct REAL "
+        "CHECK(investment_pct IS NULL OR (investment_pct >= 0 AND investment_pct <= 100)), "
+        "flip_pct REAL CHECK(flip_pct IS NULL OR (flip_pct >= 0 AND flip_pct <= 100)), "
+        "updated_at INTEGER NOT NULL)"
     )
 
 
@@ -529,6 +598,404 @@ def delete_tag(path: Path, tag_id: int, *, profile_id: int = 1) -> bool:
         return cur.rowcount > 0
 
 
+def _snapshot_row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "id": row[0],
+        "profile_id": row[1],
+        "bank_gp": row[2],
+        "equipped_gp": row[3],
+        "inventory_gp": row[4],
+        "ge_assets_gp": row[5],
+        "total_wealth_gp": row[6],
+        "cash_gp": row[7],
+        "tracked_investments_gp": row[8],
+        "tracked_flips_gp": row[9],
+        "recorded_at": row[10],
+        "notes": row[11],
+        "source": row[12],
+        "external_id": row[13],
+    }
+
+
+def list_wealth_snapshots(path: Path, *, profile_id: int = 1) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    with closing(connect_db(path)) as db:
+        if not _table_exists(db, "wealth_snapshots"):
+            return []
+        rows = db.execute(
+            "SELECT id, profile_id, bank_gp, equipped_gp, inventory_gp, ge_assets_gp, "
+            "total_wealth_gp, cash_gp, tracked_investments_gp, tracked_flips_gp, "
+            "recorded_at, notes, source, external_id "
+            "FROM wealth_snapshots WHERE profile_id = ? ORDER BY recorded_at ASC, id ASC",
+            (profile_id,),
+        ).fetchall()
+    return [_snapshot_row_to_dict(r) for r in rows]
+
+
+def create_wealth_snapshot(
+    path: Path,
+    *,
+    bank_gp: int,
+    recorded_at: int,
+    now: int,
+    equipped_gp: int = 0,
+    inventory_gp: int = 0,
+    ge_assets_gp: int = 0,
+    cash_gp: int | None = None,
+    tracked_investments_gp: int | None = None,
+    tracked_flips_gp: int | None = None,
+    notes: str = "",
+    source: str = "manual",
+    external_id: str | None = None,
+    profile_id: int = 1,
+) -> dict[str, Any]:
+    for label, val in (
+        ("bank_gp", bank_gp),
+        ("equipped_gp", equipped_gp),
+        ("inventory_gp", inventory_gp),
+        ("ge_assets_gp", ge_assets_gp),
+    ):
+        if not _is_int64(val, min_value=0):
+            raise ValueError(f"{label} must be a non-negative integer")
+    total_wealth_gp = bank_gp + equipped_gp + inventory_gp + ge_assets_gp
+    if not _is_int64(total_wealth_gp, min_value=0):
+        raise ValueError("total_wealth_gp exceeds integer range")
+    if cash_gp is not None and not _is_int64(cash_gp, min_value=0):
+        raise ValueError("cash_gp must be a non-negative integer or null")
+    if cash_gp is not None and cash_gp > total_wealth_gp:
+        raise ValueError("cash_gp is included in total wealth and cannot exceed total_wealth_gp")
+    if tracked_investments_gp is not None and not _is_int64(tracked_investments_gp, min_value=0):
+        raise ValueError("tracked_investments_gp must be non-negative")
+    if tracked_flips_gp is not None and not _is_int64(tracked_flips_gp, min_value=0):
+        raise ValueError("tracked_flips_gp must be non-negative")
+    if not _is_int64(recorded_at, min_value=0):
+        raise ValueError("recorded_at must be a non-negative integer")
+    if source not in VALID_SOURCES:
+        raise ValueError(f"source must be one of {', '.join(VALID_SOURCES)}")
+    clean_notes = notes.strip() if isinstance(notes, str) else ""
+
+    with closing(connect_db(path, writable=True)) as db, db:
+        ensure_schema(db, now=now)
+        cur = db.execute(
+            "INSERT INTO wealth_snapshots "
+            "(profile_id, bank_gp, equipped_gp, inventory_gp, ge_assets_gp, total_wealth_gp, "
+            "cash_gp, tracked_investments_gp, tracked_flips_gp, recorded_at, notes, source, "
+            "external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                profile_id,
+                bank_gp,
+                equipped_gp,
+                inventory_gp,
+                ge_assets_gp,
+                total_wealth_gp,
+                cash_gp,
+                tracked_investments_gp,
+                tracked_flips_gp,
+                recorded_at,
+                clean_notes,
+                source,
+                external_id,
+            ),
+        )
+        snap_id = int(cur.lastrowid or 0)
+        # Reconcile cash baseline automatically when snapshot includes cash_gp.
+        if cash_gp is not None:
+            existing = db.execute(
+                "SELECT cash_reconciled_at FROM capital_allocations WHERE profile_id = ?",
+                (profile_id,),
+            ).fetchone()
+            if existing is None:
+                db.execute(
+                    "INSERT INTO capital_allocations "
+                    "(profile_id, mode, reference_cash_gp, cash_reconciled_at, updated_at) "
+                    "VALUES (?, 'gp', ?, ?, ?)",
+                    (profile_id, cash_gp, recorded_at, now),
+                )
+            elif existing[0] is None or recorded_at >= int(existing[0]):
+                db.execute(
+                    "UPDATE capital_allocations "
+                    "SET reference_cash_gp = ?, cash_reconciled_at = ?, updated_at = ? "
+                    "WHERE profile_id = ?",
+                    (cash_gp, recorded_at, now, profile_id),
+                )
+        row = db.execute(
+            "SELECT id, profile_id, bank_gp, equipped_gp, inventory_gp, ge_assets_gp, "
+            "total_wealth_gp, cash_gp, tracked_investments_gp, tracked_flips_gp, "
+            "recorded_at, notes, source, external_id FROM wealth_snapshots WHERE id = ?",
+            (snap_id,),
+        ).fetchone()
+        assert row is not None
+        return _snapshot_row_to_dict(row)
+
+
+def delete_wealth_snapshot(path: Path, snapshot_id: int, *, profile_id: int = 1) -> bool:
+    if not path.exists():
+        return False
+    with closing(connect_db(path, writable=True)) as db, db:
+        if not _table_exists(db, "wealth_snapshots"):
+            return False
+        cur = db.execute(
+            "DELETE FROM wealth_snapshots WHERE profile_id = ? AND id = ?",
+            (profile_id, snapshot_id),
+        )
+        return cur.rowcount > 0
+
+
+def _wealth_event_row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "id": row[0],
+        "profile_id": row[1],
+        "title": row[2],
+        "event_type": row[3],
+        "occurred_at": row[4],
+        "item_id": row[5],
+        "quantity": row[6],
+        "value_gp": row[7],
+        "wealth_impact": row[8],
+        "notes": row[9],
+        "source": row[10],
+        "external_id": row[11],
+    }
+
+
+def list_wealth_events(path: Path, *, profile_id: int = 1) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    with closing(connect_db(path)) as db:
+        if not _table_exists(db, "wealth_events"):
+            return []
+        rows = db.execute(
+            "SELECT id, profile_id, title, event_type, occurred_at, item_id, quantity, "
+            "value_gp, wealth_impact, notes, source, external_id "
+            "FROM wealth_events WHERE profile_id = ? ORDER BY occurred_at DESC, id DESC",
+            (profile_id,),
+        ).fetchall()
+    return [_wealth_event_row_to_dict(r) for r in rows]
+
+
+def create_wealth_event(
+    path: Path,
+    *,
+    title: str,
+    event_type: str,
+    occurred_at: int,
+    now: int,
+    item_id: int | None = None,
+    quantity: int | None = None,
+    value_gp: int | None = None,
+    wealth_impact: str = "neutral",
+    notes: str = "",
+    source: str = "manual",
+    external_id: str | None = None,
+    profile_id: int = 1,
+) -> dict[str, Any]:
+    clean_title = title.strip() if isinstance(title, str) else ""
+    if not clean_title or len(clean_title) > 160:
+        raise ValueError("title must be 1..160 characters")
+    if event_type not in VALID_WEALTH_EVENT_TYPES:
+        raise ValueError(f"event_type must be one of {', '.join(VALID_WEALTH_EVENT_TYPES)}")
+    if wealth_impact not in VALID_WEALTH_IMPACTS:
+        raise ValueError(f"wealth_impact must be one of {', '.join(VALID_WEALTH_IMPACTS)}")
+    if not _is_int64(occurred_at, min_value=0):
+        raise ValueError("occurred_at must be a non-negative integer")
+    if item_id is not None and not _is_int64(item_id, min_value=1):
+        raise ValueError("item_id must be a positive integer or null")
+    if quantity is not None and not _is_int64(quantity, min_value=1):
+        raise ValueError("quantity must be a positive integer or null")
+    if value_gp is not None and not _is_int64(value_gp, min_value=0):
+        raise ValueError("value_gp must be a non-negative integer or null")
+    if source not in VALID_SOURCES:
+        raise ValueError(f"source must be one of {', '.join(VALID_SOURCES)}")
+    clean_notes = notes.strip() if isinstance(notes, str) else ""
+
+    with closing(connect_db(path, writable=True)) as db, db:
+        ensure_schema(db, now=now)
+        cur = db.execute(
+            "INSERT INTO wealth_events "
+            "(profile_id, title, event_type, occurred_at, item_id, quantity, value_gp, "
+            "wealth_impact, notes, source, external_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                profile_id,
+                clean_title,
+                event_type,
+                occurred_at,
+                item_id,
+                quantity,
+                value_gp,
+                wealth_impact,
+                clean_notes,
+                source,
+                external_id,
+            ),
+        )
+        ev_id = int(cur.lastrowid or 0)
+        row = db.execute(
+            "SELECT id, profile_id, title, event_type, occurred_at, item_id, quantity, "
+            "value_gp, wealth_impact, notes, source, external_id "
+            "FROM wealth_events WHERE id = ?",
+            (ev_id,),
+        ).fetchone()
+        assert row is not None
+        return _wealth_event_row_to_dict(row)
+
+
+def delete_wealth_event(path: Path, event_id: int, *, profile_id: int = 1) -> bool:
+    if not path.exists():
+        return False
+    with closing(connect_db(path, writable=True)) as db, db:
+        if not _table_exists(db, "wealth_events"):
+            return False
+        cur = db.execute(
+            "DELETE FROM wealth_events WHERE profile_id = ? AND id = ?",
+            (profile_id, event_id),
+        )
+        return cur.rowcount > 0
+
+
+def _alloc_row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "profile_id": row[0],
+        "mode": row[1],
+        "reference_cash_gp": row[2],
+        "cash_reconciled_at": row[3],
+        "trading_budget_gp": row[4],
+        "investment_budget_gp": row[5],
+        "flip_budget_gp": row[6],
+        "investment_pct": row[7],
+        "flip_pct": row[8],
+        "updated_at": row[9],
+    }
+
+
+def get_capital_allocation(path: Path, *, profile_id: int = 1) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    with closing(connect_db(path)) as db:
+        if not _table_exists(db, "capital_allocations"):
+            return None
+        row = db.execute(
+            "SELECT profile_id, mode, reference_cash_gp, cash_reconciled_at, "
+            "trading_budget_gp, investment_budget_gp, flip_budget_gp, "
+            "investment_pct, flip_pct, updated_at "
+            "FROM capital_allocations WHERE profile_id = ?",
+            (profile_id,),
+        ).fetchone()
+    return _alloc_row_to_dict(row) if row is not None else None
+
+
+def upsert_capital_allocation(
+    path: Path,
+    *,
+    now: int,
+    mode: str = "gp",
+    reference_cash_gp: int | None = None,
+    cash_reconciled_at: int | None = None,
+    trading_budget_gp: int | None = None,
+    investment_budget_gp: int | None = None,
+    flip_budget_gp: int | None = None,
+    investment_pct: float | None = None,
+    flip_pct: float | None = None,
+    profile_id: int = 1,
+) -> dict[str, Any]:
+    if mode not in VALID_ALLOCATION_MODES:
+        raise ValueError(f"mode must be one of {', '.join(VALID_ALLOCATION_MODES)}")
+    for label, val in (
+        ("reference_cash_gp", reference_cash_gp),
+        ("trading_budget_gp", trading_budget_gp),
+        ("investment_budget_gp", investment_budget_gp),
+        ("flip_budget_gp", flip_budget_gp),
+    ):
+        if val is not None and not _is_int64(val, min_value=0):
+            raise ValueError(f"{label} must be a non-negative integer or null")
+    for label, pct in (("investment_pct", investment_pct), ("flip_pct", flip_pct)):
+        if pct is not None and (pct < 0 or pct > 100):
+            raise ValueError(f"{label} must be between 0 and 100")
+    if investment_pct is not None and flip_pct is not None and investment_pct + flip_pct > 100:
+        raise ValueError("investment_pct + flip_pct cannot exceed 100%")
+
+    if mode == "pct" and reference_cash_gp is not None:
+        if investment_pct is not None or flip_pct is not None:
+            trading_budget_gp, investment_budget_gp, flip_budget_gp = rebalance_allocation_values(
+                reference_cash_gp, investment_pct, flip_pct
+            )
+    elif trading_budget_gp is None and (
+        investment_budget_gp is not None or flip_budget_gp is not None
+    ):
+        trading_budget_gp = (investment_budget_gp or 0) + (flip_budget_gp or 0)
+
+    reconciled_ts: int | None = cash_reconciled_at if cash_reconciled_at is not None else now
+    if reference_cash_gp is None:
+        reconciled_ts = None
+
+    with closing(connect_db(path, writable=True)) as db, db:
+        ensure_schema(db, now=now)
+        db.execute(
+            "INSERT INTO capital_allocations "
+            "(profile_id, mode, reference_cash_gp, cash_reconciled_at, trading_budget_gp, "
+            "investment_budget_gp, flip_budget_gp, investment_pct, flip_pct, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(profile_id) DO UPDATE SET "
+            "mode = excluded.mode, "
+            "reference_cash_gp = excluded.reference_cash_gp, "
+            "cash_reconciled_at = excluded.cash_reconciled_at, "
+            "trading_budget_gp = excluded.trading_budget_gp, "
+            "investment_budget_gp = excluded.investment_budget_gp, "
+            "flip_budget_gp = excluded.flip_budget_gp, "
+            "investment_pct = excluded.investment_pct, "
+            "flip_pct = excluded.flip_pct, "
+            "updated_at = excluded.updated_at",
+            (
+                profile_id,
+                mode,
+                reference_cash_gp,
+                reconciled_ts,
+                trading_budget_gp,
+                investment_budget_gp,
+                flip_budget_gp,
+                investment_pct,
+                flip_pct,
+                now,
+            ),
+        )
+        row = db.execute(
+            "SELECT profile_id, mode, reference_cash_gp, cash_reconciled_at, "
+            "trading_budget_gp, investment_budget_gp, flip_budget_gp, "
+            "investment_pct, flip_pct, updated_at "
+            "FROM capital_allocations WHERE profile_id = ?",
+            (profile_id,),
+        ).fetchone()
+        assert row is not None
+        return _alloc_row_to_dict(row)
+
+
+def rebalance_capital_allocation(path: Path, *, now: int, profile_id: int = 1) -> dict[str, Any]:
+    current = get_capital_allocation(path, profile_id=profile_id)
+    if current is None or current["reference_cash_gp"] is None:
+        raise ValueError("Set a reference cash balance before rebalancing")
+    inv_pct = current["investment_pct"]
+    flip_pct = current["flip_pct"]
+    if inv_pct is None and flip_pct is None:
+        raise ValueError("Set percentage allocations before rebalancing")
+    trading_gp, inv_gp, flip_gp = rebalance_allocation_values(
+        int(current["reference_cash_gp"]), inv_pct, flip_pct
+    )
+    return upsert_capital_allocation(
+        path,
+        now=now,
+        mode=current["mode"],
+        reference_cash_gp=current["reference_cash_gp"],
+        cash_reconciled_at=current["cash_reconciled_at"],
+        trading_budget_gp=trading_gp,
+        investment_budget_gp=inv_gp,
+        flip_budget_gp=flip_gp,
+        investment_pct=inv_pct,
+        flip_pct=flip_pct,
+        profile_id=profile_id,
+    )
+
+
 def seed_offline_portfolio(path: Path) -> None:
     """Populate deterministic simulated Portfolio data in an isolated DB for --offline."""
     if path.exists():
@@ -609,4 +1076,100 @@ def seed_offline_portfolio(path: Path) -> None:
         unit_price_gp=902,
         occurred_at=NOW - 7200,
         now=NOW - 7200,
+    )
+    # Historical wealth snapshots (30d -> now).
+    create_wealth_snapshot(
+        path,
+        bank_gp=320_000_000,
+        equipped_gp=110_000_000,
+        inventory_gp=5_000_000,
+        ge_assets_gp=15_000_000,
+        cash_gp=140_000_000,
+        tracked_investments_gp=28_000_000,
+        tracked_flips_gp=4_000_000,
+        recorded_at=NOW - 28 * 86400,
+        now=NOW - 28 * 86400,
+        notes="Monthly baseline",
+    )
+    create_wealth_snapshot(
+        path,
+        bank_gp=345_000_000,
+        equipped_gp=115_000_000,
+        inventory_gp=6_000_000,
+        ge_assets_gp=18_000_000,
+        cash_gp=155_000_000,
+        tracked_investments_gp=30_500_000,
+        tracked_flips_gp=5_000_000,
+        recorded_at=NOW - 14 * 86400,
+        now=NOW - 14 * 86400,
+        notes="Mid-month check-in",
+    )
+    create_wealth_snapshot(
+        path,
+        bank_gp=368_000_000,
+        equipped_gp=120_000_000,
+        inventory_gp=4_000_000,
+        ge_assets_gp=20_000_000,
+        cash_gp=165_000_000,
+        tracked_investments_gp=32_000_000,
+        tracked_flips_gp=3_500_000,
+        recorded_at=NOW - 6 * 86400,
+        now=NOW - 6 * 86400,
+        notes="After weekend bossing",
+    )
+    create_wealth_snapshot(
+        path,
+        bank_gp=380_000_000,
+        equipped_gp=122_000_000,
+        inventory_gp=5_000_000,
+        ge_assets_gp=18_000_000,
+        cash_gp=175_000_000,
+        tracked_investments_gp=33_100_000,
+        tracked_flips_gp=2_100_000,
+        recorded_at=NOW - 3600,
+        now=NOW - 3600,
+        notes="Current RuneLite check",
+    )
+    # Wealth events (rare drop gain, gear purchase conversion, milestone).
+    create_wealth_event(
+        path,
+        title="Dexterous prayer scroll split",
+        event_type="rare_drop",
+        occurred_at=NOW - 8 * 86400,
+        now=NOW - 8 * 86400,
+        value_gp=18_500_000,
+        wealth_impact="gain",
+        notes="Chambers of Xeric trio",
+    )
+    create_wealth_event(
+        path,
+        title="Upgraded melee boots & ring",
+        event_type="gear_acquisition",
+        occurred_at=NOW - 5 * 86400,
+        now=NOW - 5 * 86400,
+        value_gp=12_000_000,
+        wealth_impact="conversion",
+        notes="Converted cash into permanent gear",
+    )
+    create_wealth_event(
+        path,
+        title="Crossed 500M total wealth",
+        event_type="milestone",
+        occurred_at=NOW - 3 * 86400,
+        now=NOW - 3 * 86400,
+        value_gp=500_000_000,
+        wealth_impact="neutral",
+    )
+    # Default GP/% capital allocation (reconciled to latest 175M cash stack).
+    upsert_capital_allocation(
+        path,
+        now=NOW - 3600,
+        mode="gp",
+        reference_cash_gp=175_000_000,
+        cash_reconciled_at=NOW - 3600,
+        trading_budget_gp=60_000_000,
+        investment_budget_gp=45_000_000,
+        flip_budget_gp=15_000_000,
+        investment_pct=25.71,
+        flip_pct=8.57,
     )

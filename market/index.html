@@ -228,6 +228,20 @@ body.portfolio-mode .search-wrap{display:none!important}
 .pf-tx-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 9px;background:var(--panel);border:1px solid var(--border);border-radius:6px;font-size:12px;font-family:var(--mono)}
 .pf-empty{color:var(--muted);font-size:12.5px;margin:4px 0}
 .pf-placeholder{color:var(--muted);font-size:12.5px;padding:6px 0}
+.pf-warn{background:rgba(212,168,83,.14);border:1px solid rgba(212,168,83,.45);color:var(--gold);border-radius:6px;padding:7px 10px;font-size:12px}
+.pf-wealth-chart{width:100%;height:160px;background:var(--bg);border:1px solid var(--border);border-radius:6px;display:block}
+.pf-bar-track{height:10px;background:var(--bg);border:1px solid var(--border);border-radius:999px;overflow:hidden;display:flex}
+.pf-bar-seg{height:100%}
+.pf-alloc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.pf-alloc-card{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.pf-progress{height:7px;background:#1e2321;border-radius:999px;overflow:hidden}
+.pf-progress > i{display:block;height:100%;background:var(--gold)}
+.pf-progress.over > i{background:var(--red)}
+.pf-split{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.pf-badge-impact{font-size:10.5px;padding:1px 6px;border-radius:999px;border:1px solid var(--border);text-transform:uppercase}
+.pf-badge-impact.gain{color:var(--green);border-color:rgba(105,198,155,.4)}
+.pf-badge-impact.loss{color:var(--red);border-color:rgba(229,115,115,.4)}
+.pf-badge-impact.conversion{color:var(--gold);border-color:rgba(212,168,83,.4)}
 .pos{color:var(--green)}
 .neg{color:var(--red)}
 
@@ -490,6 +504,7 @@ body.portfolio-mode .search-wrap{display:none!important}
           <input id="pf-notes-input" type="text" placeholder="Thesis or trade notes (optional)" style="flex:1;min-width:180px;background:var(--panel);padding:6px 8px;font-size:12.5px">
           <button type="submit">Save position</button>
         </div>
+        <div id="pf-budget-warn" class="pf-warn" hidden style="margin-top:8px"></div>
       </form>
     </div>
 

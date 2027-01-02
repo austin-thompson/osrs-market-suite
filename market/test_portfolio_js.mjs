@@ -153,6 +153,45 @@ const SAMPLE_PORTFOLIO = {
     },
     positions: [],
   },
+  wealth: {
+    summary: {
+      latest: {id: 2, total_wealth_gp: 525_000_000, cash_gp: 175_000_000, equipped_gp: 122_000_000, recorded_at: 1800000000},
+      deltas: {"7d": {delta_gp: 25_000_000, delta_pct: 5.0}, "30d": {delta_gp: 75_000_000, delta_pct: 16.67}, all: {delta_gp: 75_000_000, delta_pct: 16.67}},
+      breakdown: {
+        total_wealth_gp: 525_000_000,
+        reconciled: true,
+        overlap_warning: false,
+        segments: [
+          {key: "cash", label: "Cash", gp: 175_000_000, pct: 33.3},
+          {key: "equipment", label: "Equipment", gp: 122_000_000, pct: 23.2},
+          {key: "investments", label: "Investments", gp: 33_000_000, pct: 6.3},
+          {key: "other", label: "Other assets", gp: 195_000_000, pct: 37.1},
+        ],
+      },
+    },
+    snapshots: [
+      {id: 1, total_wealth_gp: 450_000_000, cash_gp: 140_000_000, recorded_at: 1798000000},
+      {id: 2, total_wealth_gp: 525_000_000, cash_gp: 175_000_000, recorded_at: 1800000000},
+    ],
+    events: [
+      {id: 1, title: "Dexterous prayer scroll split", event_type: "rare_drop", occurred_at: 1799000000, value_gp: 18_500_000, wealth_impact: "gain"},
+    ],
+  },
+  allocation: {
+    configured: true,
+    mode: "gp",
+    reference_cash_gp: 175_000_000,
+    estimated_cash_gp: 175_000_000,
+    trading_budget_gp: 60_000_000,
+    investment_budget_gp: 45_000_000,
+    flip_budget_gp: 15_000_000,
+    investment_pct: 25.71,
+    flip_pct: 8.57,
+    investment_deployed_gp: 28_600_000,
+    flip_deployed_gp: 0,
+    unallocated_cash_gp: 115_000_000,
+    over_budget: {trading: false, investment: false, flip: false},
+  },
 };
 
 function createHarness(initialStorage = {}, searchStr = "") {
@@ -171,6 +210,7 @@ function createHarness(initialStorage = {}, searchStr = "") {
       return elements.get(id);
     },
     createElement: tag => makeNode(tag),
+    createElementNS: (_ns, tag) => makeNode(tag),
   };
   const fetch = async url => {
     if (url === "/portfolio") return {ok: true, json: async () => SAMPLE_PORTFOLIO};
@@ -221,6 +261,9 @@ test("Portfolio layout reorder, collapse and valuation mode persist across reloa
   assert.match(sectionsText, /\+1/);
   assert.match(sectionsText, /Unknown cost/);
   assert.match(sectionsText, /\+5\.43%/);
+  assert.match(sectionsText, /525\.00M/);
+  assert.match(sectionsText, /Dexterous prayer scroll split/);
+  assert.match(sectionsText, /Capital allocation/);
 });
 
 test("Popout mode stays on Market tab even if Portfolio was last active", () => {

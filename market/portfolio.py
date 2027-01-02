@@ -10,6 +10,20 @@ from catalogue import TAX_CAP, TAX_EXEMPT_IDS, TAX_RATE_DEN, TAX_RATE_NUM, ge_ta
 VALID_CATEGORIES = ("investment", "flip")
 VALID_TX_SIDES = ("buy", "sell")
 VALID_SOURCES = ("manual", "import", "runelite")
+VALID_WEALTH_EVENT_TYPES = (
+    "rare_drop",
+    "pvm",
+    "skilling",
+    "gear_acquisition",
+    "gear_upgrade",
+    "major_expense",
+    "bond",
+    "loss",
+    "milestone",
+    "other",
+)
+VALID_WEALTH_IMPACTS = ("gain", "loss", "conversion", "neutral")
+VALID_ALLOCATION_MODES = ("gp", "pct")
 DEFAULT_PROFILE_NAME = "Default"
 MAX_TAG_LENGTH = 32
 
@@ -291,3 +305,219 @@ def summarize_positions(
         "instant": _agg_side("instant"),
         "patient": _agg_side("patient"),
     }
+
+
+def summarize_wealth(
+    snapshots: list[dict[str, Any]],
+    positions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Summarize hybrid wealth snapshots, period deltas and non-double-counted breakdown."""
+    ordered = sorted(snapshots, key=lambda s: (s["recorded_at"], s["id"]))
+    if not ordered:
+        return {
+            "latest": None,
+            "deltas": {"24h": None, "7d": None, "30d": None, "all": None},
+            "breakdown": None,
+        }
+
+    latest = ordered[-1]
+    latest_total = int(latest["total_wealth_gp"])
+    latest_ts = int(latest["recorded_at"])
+
+    def _window_delta(window_seconds: int | None) -> dict[str, Any] | None:
+        if len(ordered) < 2:
+            return None
+        if window_seconds is None:
+            baseline = ordered[0]
+        else:
+            cutoff = latest_ts - window_seconds
+            candidates = [s for s in ordered[:-1] if int(s["recorded_at"]) <= cutoff]
+            baseline = candidates[-1] if candidates else ordered[0]
+        if baseline["id"] == latest["id"]:
+            return None
+        start_gp = int(baseline["total_wealth_gp"])
+        delta_gp = latest_total - start_gp
+        delta_pct = round((delta_gp / start_gp) * 100, 2) if start_gp > 0 else None
+        return {
+            "delta_gp": delta_gp,
+            "delta_pct": delta_pct,
+            "start_gp": start_gp,
+            "start_at": int(baseline["recorded_at"]),
+        }
+
+    deltas = {
+        "24h": _window_delta(86400),
+        "7d": _window_delta(7 * 86400),
+        "30d": _window_delta(30 * 86400),
+        "all": _window_delta(None),
+    }
+
+    inv_summary = summarize_positions(positions, category="investment")
+    flip_summary = summarize_positions(positions, category="flip")
+    inv_gp = (
+        int(latest["tracked_investments_gp"])
+        if latest.get("tracked_investments_gp") is not None
+        else int(inv_summary["instant"]["market_value_gp"] or 0)
+    )
+    flips_gp = (
+        int(latest["tracked_flips_gp"])
+        if latest.get("tracked_flips_gp") is not None
+        else int(flip_summary["instant"]["market_value_gp"] or 0)
+    )
+    cash_gp = int(latest["cash_gp"]) if latest.get("cash_gp") is not None else 0
+    equipped_gp = int(latest["equipped_gp"])
+
+    known_sum = cash_gp + equipped_gp + inv_gp + flips_gp
+    reconciled = known_sum <= latest_total
+    other_gp: int | None = (latest_total - known_sum) if reconciled else None
+
+    def _pct(part: int | None) -> float | None:
+        if part is None or latest_total <= 0:
+            return None
+        return round((part / latest_total) * 100, 1)
+
+    segments = [
+        {"key": "cash", "label": "Cash", "gp": cash_gp, "pct": _pct(cash_gp)},
+        {"key": "equipment", "label": "Equipment", "gp": equipped_gp, "pct": _pct(equipped_gp)},
+        {"key": "investments", "label": "Investments", "gp": inv_gp, "pct": _pct(inv_gp)},
+        {"key": "flips", "label": "Flips", "gp": flips_gp, "pct": _pct(flips_gp)},
+        {"key": "other", "label": "Other assets", "gp": other_gp, "pct": _pct(other_gp)},
+    ]
+
+    return {
+        "latest": latest,
+        "deltas": deltas,
+        "breakdown": {
+            "total_wealth_gp": latest_total,
+            "reconciled": reconciled,
+            "overlap_warning": not reconciled,
+            "segments": segments,
+        },
+    }
+
+
+def compute_allocation(
+    allocation: dict[str, Any] | None,
+    positions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute GP/% trading budgets, deployed capital, estimated cash and soft warnings."""
+    inv_deployed = sum(
+        int(p["open_cost_gp"])
+        for p in positions
+        if p["category"] == "investment" and p["status"] == "open" and p["open_cost_gp"] is not None
+    )
+    flip_deployed = sum(
+        int(p["open_cost_gp"])
+        for p in positions
+        if p["category"] == "flip" and p["status"] == "open" and p["open_cost_gp"] is not None
+    )
+    total_deployed = inv_deployed + flip_deployed
+
+    if allocation is None:
+        return {
+            "configured": False,
+            "mode": "gp",
+            "reference_cash_gp": None,
+            "cash_reconciled_at": None,
+            "estimated_cash_gp": None,
+            "trading_budget_gp": None,
+            "investment_budget_gp": None,
+            "flip_budget_gp": None,
+            "trading_pct": None,
+            "investment_pct": None,
+            "flip_pct": None,
+            "investment_deployed_gp": inv_deployed,
+            "flip_deployed_gp": flip_deployed,
+            "total_deployed_gp": total_deployed,
+            "investment_available_gp": None,
+            "flip_available_gp": None,
+            "trading_available_gp": None,
+            "unallocated_cash_gp": None,
+            "over_budget": {"trading": False, "investment": False, "flip": False},
+        }
+
+    ref_cash: int | None = allocation.get("reference_cash_gp")
+    reconciled_at: int | None = allocation.get("cash_reconciled_at")
+    est_cash: int | None = ref_cash
+    if ref_cash is not None and reconciled_at is not None:
+        delta = 0
+        for pos in positions:
+            for tx in pos.get("transactions", []):
+                if int(tx["occurred_at"]) <= reconciled_at:
+                    continue
+                qty = int(tx["quantity"])
+                unit_price = tx.get("unit_price_gp")
+                if unit_price is None:
+                    continue
+                if tx["side"] == "buy":
+                    delta -= qty * int(unit_price)
+                else:
+                    delta += qty * int(unit_price) - int(tx.get("ge_tax_gp") or 0)
+        est_cash = ref_cash + delta
+
+    inv_budget: int | None = allocation.get("investment_budget_gp")
+    flip_budget: int | None = allocation.get("flip_budget_gp")
+    trading_budget: int | None = allocation.get("trading_budget_gp")
+    if trading_budget is None and (inv_budget is not None or flip_budget is not None):
+        trading_budget = (inv_budget or 0) + (flip_budget or 0)
+
+    inv_avail = (inv_budget - inv_deployed) if inv_budget is not None else None
+    flip_avail = (flip_budget - flip_deployed) if flip_budget is not None else None
+    trading_avail = (trading_budget - total_deployed) if trading_budget is not None else None
+    unallocated = (
+        (ref_cash - trading_budget)
+        if (ref_cash is not None and trading_budget is not None)
+        else None
+    )
+
+    def _ratio(part: int | None) -> float | None:
+        if part is None or ref_cash is None or ref_cash <= 0:
+            return None
+        return round((part / ref_cash) * 100, 2)
+
+    return {
+        "configured": True,
+        "mode": allocation.get("mode", "gp"),
+        "reference_cash_gp": ref_cash,
+        "cash_reconciled_at": reconciled_at,
+        "estimated_cash_gp": est_cash,
+        "trading_budget_gp": trading_budget,
+        "investment_budget_gp": inv_budget,
+        "flip_budget_gp": flip_budget,
+        "trading_pct": _ratio(trading_budget),
+        "investment_pct": allocation.get("investment_pct")
+        if allocation.get("investment_pct") is not None
+        else _ratio(inv_budget),
+        "flip_pct": allocation.get("flip_pct")
+        if allocation.get("flip_pct") is not None
+        else _ratio(flip_budget),
+        "investment_deployed_gp": inv_deployed,
+        "flip_deployed_gp": flip_deployed,
+        "total_deployed_gp": total_deployed,
+        "investment_available_gp": inv_avail,
+        "flip_available_gp": flip_avail,
+        "trading_available_gp": trading_avail,
+        "unallocated_cash_gp": unallocated,
+        "over_budget": {
+            "trading": trading_avail is not None and trading_avail < 0,
+            "investment": inv_avail is not None and inv_avail < 0,
+            "flip": flip_avail is not None and flip_avail < 0,
+        },
+    }
+
+
+def rebalance_allocation_values(
+    reference_cash_gp: int,
+    investment_pct: float | None,
+    flip_pct: float | None,
+) -> tuple[int | None, int | None, int | None]:
+    """Recompute (trading_budget_gp, investment_budget_gp, flip_budget_gp) from percentages."""
+    if reference_cash_gp < 0:
+        raise ValueError("reference_cash_gp must be non-negative")
+    inv_gp = (
+        round(reference_cash_gp * (investment_pct / 100.0)) if investment_pct is not None else None
+    )
+    flip_gp = round(reference_cash_gp * (flip_pct / 100.0)) if flip_pct is not None else None
+    if inv_gp is None and flip_gp is None:
+        return None, None, None
+    return (inv_gp or 0) + (flip_gp or 0), inv_gp, flip_gp

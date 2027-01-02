@@ -100,6 +100,49 @@ class PortfolioApiTest(unittest.TestCase):
         self.assertEqual(Path(resp.path).name, "portfolio.js")
         self.assertIn("osrsPortfolio", Path(resp.path).read_text(encoding="utf8"))
 
+    def test_snapshots_wealth_events_and_allocation_endpoints(self):
+        snap = market_app.create_portfolio_snapshot(
+            market_app.SnapshotCreate(
+                bank_gp=300_000_000,
+                equipped_gp=100_000_000,
+                cash_gp=150_000_000,
+                notes="Initial",
+            )
+        )
+        self.assertEqual(snap["total_wealth_gp"], 400_000_000)
+
+        ev = market_app.create_portfolio_wealth_event(
+            market_app.WealthEventCreate(
+                title="First 400M bank",
+                event_type="milestone",
+                wealth_impact="neutral",
+                value_gp=400_000_000,
+            )
+        )
+        self.assertEqual(ev["title"], "First 400M bank")
+
+        alloc = market_app.put_portfolio_allocation(
+            market_app.AllocationUpsert(
+                mode="pct",
+                reference_cash_gp=150_000_000,
+                investment_pct=20.0,
+                flip_pct=10.0,
+            )
+        )
+        self.assertEqual(alloc["investment_budget_gp"], 30_000_000)
+        self.assertEqual(alloc["flip_budget_gp"], 15_000_000)
+
+        rebal = market_app.post_portfolio_rebalance()
+        self.assertEqual(rebal["trading_budget_gp"], 45_000_000)
+
+        pf = market_app.get_portfolio()
+        self.assertEqual(pf["wealth"]["summary"]["latest"]["total_wealth_gp"], 400_000_000)
+        self.assertEqual(len(pf["wealth"]["events"]), 1)
+        self.assertTrue(pf["allocation"]["configured"])
+
+        self.assertEqual(market_app.delete_portfolio_wealth_event(ev["id"]), {"deleted": ev["id"]})
+        self.assertEqual(market_app.delete_portfolio_snapshot(snap["id"]), {"deleted": snap["id"]})
+
 
 if __name__ == "__main__":
     unittest.main()
